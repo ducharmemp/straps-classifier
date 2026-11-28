@@ -230,7 +230,7 @@ local function production_override_fixture(ceiling)
     package.loaded["straps.registry"] = assert(loadstring(source:sub(1, first - 1) .. change[2] .. source:sub(last + 1)))()
     registry = require("straps.registry")
   end
-  require("straps").setup({ session_dir = vim.fn.tempname(), layers = { editor = false } })
+  require("straps").setup({ session_dir = vim.fn.tempname(), layers = { editor = false }, permission_review = "modal" })
   local human = require("straps.contextual_human")
   if vim.env.BOOTSTRAP_WORKFLOW_MUTANT == "refusal" then
     local source = table.concat(vim.fn.readfile(core .. "/lua/straps/contextual_human.lua"), "\n")

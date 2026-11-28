@@ -392,7 +392,7 @@ end
   registry.define({
     name = "hook.confirm",
     kind = "hook",
-    doc = "straps_classifier: the operator decides first (dialog or cap: grant);"
+    doc = "straps_classifier: the operator decides first (permission review or cap: grant);"
       .. " on a yes, the classifier verdict from this gate pass is enforced."
       .. " Never approves a call the previous confirm refused. Fails closed:"
       .. " a missing verdict denies.",

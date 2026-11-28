@@ -16,17 +16,19 @@ gave it. This plugin only ever takes permission away.
 
 1. The guard clears any stale verdict and checks deterministic local prohibitions
    before requesting a TypeSafe rating. Every result other than `ok` blocks in
-   the guard, in root, child, and fork sessions, before any confirmation dialog.
+   the guard, in root, child, and fork sessions, before any permission request.
    The refusal reads `blocked by hook.guard.classifier: classifier: <reason>`.
-2. An `ok` verdict is held for the exact call. Your dialog or existing grant
-   decides permission; an `ok` rating cannot grant it. A no discards the verdict.
+2. An `ok` verdict is held for the exact call. Your decision in the permission
+   review (`gy` or `:StrapsPermission`; a dialog with `permission_review = "modal"`)
+   or an existing grant decides permission; an `ok` rating cannot grant it. A no
+   discards the verdict.
 3. The chained `hook.confirm` consumes the held verdict after your approval.
    A missing verdict blocks with `blocked by hook.confirm: classifier: <reason>`.
 
 Scopes with `allow` or `readonly` use their own confirmation policy without a
 prompt; the guard enforces the classifier veto before that policy runs. Ungated
 scopes retain the chained confirmation. Auto grants cannot bypass a guard veto.
-A call you reject at the dialog has already passed classification and may have
+A call you reject in review has already passed classification and may have
 been sent to TypeSafe. When a request takes longer than 500 ms,
 `straps_classifier: classifying <tool>…` shows in the message area until it
 returns.
@@ -194,7 +196,7 @@ An adopted session can remain pending without a synthesized task specification. 
 
 Task connection and coverage of every material effect are required for automatic allow. A bounded unresolved decision within the task can ask; unrelated work, explicit prohibitions, and missing task evidence deny. Human consent can override displayed classifier objections for the bound call, including a displayed prohibition conflict. It cannot bypass another guard or enlarge a child ceiling. Children receive only validated explicit subset delegation; copied conversation, archive access, and capability grants confer no task authority. In contextual mode, generic human `:StrapsFork`/`fn.fork` calls are unavailable because they lack a trusted exact invocation. An agent `fork` without delegation creates an inactive copy that requires human adoption before starting. Explicit fork delegation is rejected because the copied prompt has no valid private construction receipt.
 
-Displayed actor consent marks its existing run as waiting for consent and releases that wait when the prompt ends. Standalone adoption/inspection attention ownership remains unresolved.
+Actor consent marks its run as waiting for consent. A request that defers (the default `permission_review = "deferred"`, inside a run, with the default display) holds the wait from the moment it is queued; any other request holds it from display. With the default `permission_review = "deferred"`, the request is listed in the corner float and reviewed with `gy` or `:StrapsPermission`, which opens the consent split; the wait ends when the request does. Standalone adoption/inspection attention ownership remains unresolved.
 
 Contextual capability ceilings use private trusted classification of exact shipped definition identities. Public `capability` metadata and a replacement `fn.capability` do not establish trusted ceiling categories for custom tools; custom definitions remain subject to exact-definition assessment and independent ceilings. Wider custom-category authority remains unsupported.
 
