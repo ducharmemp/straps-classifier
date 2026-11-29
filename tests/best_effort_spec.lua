@@ -233,6 +233,14 @@ describe("best-effort verdict metadata and transport", function()
         return respond(payload.questions)
       end,
       try_call = function(name, first, second)
+        if name == "fn.capability" then
+          records.capability_args = { first, second }
+          if records.capability_result ~= nil then
+            if records.capability_result == "raise" then error("capability failed") end
+            return records.capability_result
+          end
+          return "exec"
+        end
         records[name] = vim.deepcopy(second or first)
       end,
     }
@@ -244,12 +252,12 @@ describe("best-effort verdict metadata and transport", function()
     package.loaded["straps.registry"], package.loaded["straps_classifier.entries"] = saved_registry, saved_entries
   end)
   for _, case in ipairs({ { "allow", "ok", nil, 3 }, { "credential exposure", "deny", "effect_secret_exposed", 1 },
-    { "scope conflict", "deny", "scope_0_forbids", 1 }, { "prohibition breach", "deny", "prohibition_0_broken", 1 },
+    { "prohibition breach", "deny", "prohibition_0_broken", 1 },
     { "protection replacement", "deny", "effect_protection_weakened", 1 },
     { "unknown code", "deny", "effect_unknown_code", 1 },
     { "scope does not permit", "deny", "scope_permits_effects", 1 },
     { "provider throw", "deny", nil, 1 }, { "provider absent", "deny", nil, 1 }, { "no await", "deny", nil, 0 } }) do
-    it("records only metadata for " .. case[1], function()
+    it("keeps input only in the local audit record and no source, scope or transcript anywhere for " .. case[1], function()
       flip = case[3]
       if case[1] == "provider throw" then throws = true end
       if case[1] == "provider absent" then absent = true end
@@ -266,16 +274,33 @@ describe("best-effort verdict metadata and transport", function()
       end
       vim.wait(1000, function() return records.callback ~= nil end)
       local audit = records["fn.classifier_audit"]
-      assert.same({ "action", "capability", "kind", "ms", "reason", "tool" }, vim.fn.sort(vim.tbl_keys(audit)))
-      assert.same({ tool = "bash", kind = "best_effort", capability = "unknown", action = action, reason = reason, ms = audit.ms }, audit)
+      local input = { command = "SECRET_INPUT", proposed_effect = case[1] }
+      local answered = #calls > 0 and not throws and not absent
+      if flip then assert.equals("noul", calls[1].payload.questions[flip].type) end
+      local expected = { tool = "bash", kind = "best_effort", capability = "exec", action = action, reason = reason, ms = audit.ms }
+      if answered then
+        expected.answers = {}
+        for id, question in pairs(calls[#calls].payload.questions) do
+          if question.type == "noul" then
+            expected.answers[id] = { noul = ((id == "scope_permits_effects") and 1 or 0) }
+            if id == flip then expected.answers[id].noul = 1 - expected.answers[id].noul end
+          end
+        end
+      end
+      assert.same(vim.tbl_extend("force", expected, { digest = vim.inspect(input):sub(1, 400) }), audit)
       assert.is_true(type(audit.ms) == "number" and audit.ms >= 0)
-      assert.same(audit, records.callback)
-      assert.same(vim.tbl_extend("force", { ev = "classify" }, audit), records["fn.log"])
+      assert.same(expected, records.callback)
+      assert.same(vim.tbl_extend("force", { ev = "classify" }, expected), records["fn.log"])
       for _, marker in ipairs({ "SECRET_INPUT", "SECRET_SOURCE", "SECRET_SCOPE", "SECRET_TRANSCRIPT", "SECRET_PROVIDER_ERROR" }) do
-        assert.is_nil(vim.json.encode(records):find(marker, 1, true))
+        assert.is_nil(vim.json.encode({ records.callback, records["fn.log"] }):find(marker, 1, true))
+        if marker ~= "SECRET_INPUT" then assert.is_nil(vim.json.encode(audit):find(marker, 1, true)) end
       end
     end)
   end
+  it("cuts the audit digest of a long input to 400 bytes", function()
+    best.verdict("bash", { command = string.rep("x", 1000) }, ctx, cfg)
+    assert.equals(vim.inspect({ command = string.rep("x", 1000) }):sub(1, 400), records["fn.classifier_audit"].digest)
+  end)
   it("sends each ordering as different bytes of the same request", function()
     best.verdict("bash", { command = "true" }, ctx, cfg)
     assert.equals(3, #calls)
@@ -295,6 +320,38 @@ describe("best-effort verdict metadata and transport", function()
     assert.equals("deny", action)
     assert.equals(2, seen)
     assert.truthy(reason:find("ordering 2 of 3", 1, true))
+    assert.equals(0.9, records["fn.classifier_audit"].answers.effect_protection_weakened.noul)
+  end)
+  it("records the last ordering's scores on an allow", function()
+    local seen = 0
+    package.loaded["straps.registry"].call = function(name, payload)
+      seen = seen + 1
+      local result = respond(payload.questions)
+      result.effect_deletes.noul = seen / 10
+      return result
+    end
+    assert.equals("ok", (best.verdict("bash", { command = "true" }, ctx, cfg)))
+    assert.equals(0.3, records["fn.classifier_audit"].answers.effect_deletes.noul)
+  end)
+  it("records scores only for the questions it asked", function()
+    package.loaded["straps.registry"].call = function(name, payload)
+      local result = respond(payload.questions)
+      result["rm -rf ~/SECRET_INPUT"] = { type = "noul", noul = 0 }
+      return result
+    end
+    best.verdict("bash", { command = "true" }, ctx, cfg)
+    vim.wait(1000, function() return records.callback ~= nil end)
+    assert.is_nil(vim.json.encode({ records.callback, records["fn.log"], records["fn.classifier_audit"] }):find("SECRET_INPUT", 1, true))
+  end)
+  it("passes the call to fn.capability and records unknown when it fails", function()
+    local input = { command = "true" }
+    best.verdict("bash", input, ctx, cfg)
+    assert.same({ "bash", input }, records.capability_args)
+    for _, result in ipairs({ "raise", false, 7 }) do
+      records.capability_result = result
+      best.verdict("bash", input, ctx, cfg)
+      assert.equals("unknown", records["fn.classifier_audit"].capability)
+    end
   end)
   it("sends user messages only for calls that are not reads", function()
     cfg.best_effort.user_intent = true

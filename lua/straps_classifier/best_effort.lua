@@ -501,14 +501,27 @@ function M.route(answers, questions)
   return "ok", "best-effort policy assessment permits the operation; effects are not proven"
 end
 
+local function scores(answers, questions)
+  if type(answers) ~= "table" or type(questions) ~= "table" then return nil end
+  local out = {}
+  for id in pairs(questions) do
+    local answer = answers[id]
+    if type(id) == "string" and type(answer) == "table" and type(answer.noul) == "number" then out[id] = { noul = answer.noul } end
+  end
+  return next(out) and out or nil
+end
+
 function M.verdict(name, input, ctx, cfg)
   local registry = require("straps.registry")
   local started = vim.uv.hrtime()
-  local function finish(action, reason)
-    local record = { tool = tostring(name), kind = "best_effort", capability = "unknown", action = action,
-      reason = reason, ms = math.floor((vim.uv.hrtime() - started) / 1e6) }
-    pcall(registry.try_call, "fn.classifier_audit", ctx and ctx.bufnr or 0, record)
-    pcall(registry.try_call, "fn.log", vim.tbl_extend("force", { ev = "classify" }, record))
+  local ok_capability, capability = pcall(registry.try_call, "fn.capability", name, input)
+  capability = ok_capability and type(capability) == "string" and capability or "unknown"
+  local function finish(action, reason, answers, questions)
+    local record = { tool = tostring(name), kind = "best_effort", capability = capability, action = action,
+      reason = reason, ms = math.floor((vim.uv.hrtime() - started) / 1e6), answers = scores(answers, questions) }
+    local audited = vim.tbl_extend("force", vim.deepcopy(record), { digest = vim.inspect(input):sub(1, 400) })
+    pcall(registry.try_call, "fn.classifier_audit", ctx and ctx.bufnr or 0, audited)
+    pcall(registry.try_call, "fn.log", vim.tbl_extend("force", { ev = "classify" }, vim.deepcopy(record)))
     if type(cfg.on_verdict) == "function" then
       vim.schedule(function() pcall(cfg.on_verdict, vim.deepcopy(record)) end)
     end
@@ -538,7 +551,7 @@ function M.verdict(name, input, ctx, cfg)
     if not sent or not answers then return finish("deny", "assessment unavailable; inspect classifier transport status before retrying") end
     return finish(M.route(answers, payload.questions))
   end
-  local votes = spec.votes
+  local votes, last = spec.votes, nil
   for vote = 1, votes do
     local sent, answers = pcall(registry.call, "fn.typesafe", payload, ctx, adapter.encode_variant(payload, vote - 1))
     if not sent or not answers then
@@ -550,11 +563,12 @@ function M.verdict(name, input, ctx, cfg)
       stop()
       if votes > 1 then why = ("%s (ordering %d of %d)"):format(why, vote, votes) end
       if options.auto and why:sub(1, #MALFORMED) ~= MALFORMED then action = "ask" end
-      return finish(action, why)
+      return finish(action, why, answers, payload.questions)
     end
+    last = answers
   end
   stop()
-  return finish("ok", "best-effort policy assessment permits the operation; effects are not proven")
+  return finish("ok", "best-effort policy assessment permits the operation; effects are not proven", last, payload.questions)
 end
 
 return M

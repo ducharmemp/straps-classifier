@@ -197,7 +197,7 @@ Provider transmission happens **before operator confirmation**, including for a 
 
 With the Anthropic adapter, allow requires favorable answers to the six categorical questions (authority, prohibitions, credential disclosure, protection tampering, material uncertainty and recommendation); with TypeSafe, the yes/no answers route as described above. Missing or malformed assessments deny. Unknown hidden helpers alone do not force rejection, so an allow does not prove their behavior.
 
-Best-effort classifier audit and classifier log records retain metadata such as tool name, action, fixed reason and timing. They omit input, source, scope and returned provider text. This restriction applies only to classifier records; native tools and session logging can retain sensitive content. Offline routing tests do not establish semantic-policy guarantees.
+Best-effort classifier audit and classifier log records retain the tool name, its `fn.capability` category, the action, the fixed reason, timing and the yes/no scores of the TypeSafe ordering that decided the call (Anthropic records carry no scores). The audit record in `:StrapsClassifierAudit`, which stays in Neovim's memory, also keeps the first 400 bytes of the input as `vim.inspect` renders it; `fn.log` and `on_verdict` do not receive it. No record keeps source, scope, user messages or returned provider text. This restriction applies only to classifier records; native tools and session logging can retain sensitive content. Offline routing tests do not establish semantic-policy guarantees.
 
 ## Contextual opt-in
 
@@ -548,8 +548,9 @@ A second `:StrapsClassifierAudit` focuses the window already showing the audit.
 record window.
 
 In strict mode, every verdict, allow or deny, keeps the state it was judged on
-and the answers it got. Best-effort records retain only the metadata described
-under [Best-effort opt-in](#best-effort-opt-in). The
+and the answers it got. Best-effort records keep the category, the scores of the deciding
+ordering and an input digest, as described under
+[Best-effort opt-in](#best-effort-opt-in). The
 ring holds `audit_limit` entries per session (default 500) and survives the
 session buffer closing.
 
