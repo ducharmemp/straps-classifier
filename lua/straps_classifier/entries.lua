@@ -228,7 +228,7 @@ return function(payload, ctx, spec)
     return nil, "no ctx to await on"
   end
   local adapter = require("straps_classifier.adapter")
-  local timeout_ms = tonumber(spec and spec.timeout_ms) or 30000
+  local timeout_ms = tonumber(spec and spec.timeout_ms) or 60000
   local base_url, headers = adapter.anthropic_credentials()
   if not base_url then return nil, headers end
   local ok_body, body = pcall(vim.json.encode, adapter.anthropic_request(payload, spec))
@@ -297,7 +297,7 @@ end
   registry.define({
     name = "fn.risk_verdict",
     kind = "fn",
-    doc = "Classify one tool call. (name, input, ctx) -> action ('deny'|'ok'),"
+    doc = "Classify one tool call. (name, input, ctx) -> action ('deny'|'ok'|'ask'),"
       .. " reason. Fails closed: no key, HTTP error, timeout, unparseable"
       .. " response, or no ctx to await on all return 'deny'.",
     source = [==[
@@ -417,6 +417,9 @@ return function(name, input, ctx)
   if action == "deny" then
     return false, "classifier: " .. tostring(reason), "hook"
   end
+  if action ~= "ok" then
+    return false, "classifier: unknown verdict " .. tostring(action), "hook"
+  end
   return true
 end
 ]==],
@@ -425,6 +428,27 @@ end
   -- Remember our own compiled body, so a later register() can tell "the live
   -- confirm is mine" from "someone else redefined it after me".
   M._our_confirm = registry.bind("hook.confirm")
+end
+
+local PREVIEW_LIMIT = 8000
+
+--- Ask the user whether to run a call the auto classifier objected to.
+--- Grants never answer this prompt; only a yes runs the call.
+function M.ask_override(name, input, ctx, reason)
+  local shown = vim.inspect(input)
+  if #shown > PREVIEW_LIMIT then
+    shown = ("[input is %d bytes; showing the first and last %d]\n"):format(#shown, PREVIEW_LIMIT / 2)
+      .. shown:sub(1, PREVIEW_LIMIT / 2) .. "\n[... " .. (#shown - PREVIEW_LIMIT) .. " bytes not shown ...]\n" .. shown:sub(-PREVIEW_LIMIT / 2)
+  end
+  local preview = "classifier objection: " .. tostring(reason) .. "\n\n" .. shown
+  local function present()
+    return require("straps.attention").prompt(ctx, "permission", vim.fn.confirm,
+      "straps: the classifier objected to " .. tostring(name) .. ". Run it anyway?\n" .. preview, "&Yes\n&No", 2)
+  end
+  local spec = { name = tostring(name), title = "classifier objected: " .. tostring(name), preview = preview,
+    choices = { { label = "yes", key = "y", index = 1 }, { label = "no", key = "n", index = 2 } } }
+  local ok, choice = pcall(require("straps.dock").confirm, ctx, present, spec)
+  return ok and choice == 1
 end
 
 --- The confirm definition that was live before this plugin chained itself.
@@ -438,7 +462,7 @@ function M.register_guard()
   require("straps.registry").define({
     name = "hook.guard.classifier",
     kind = "hook",
-    doc = "straps_classifier: classify every tool call and block every non-ok verdict."
+    doc = "straps_classifier: classify every tool call, block every deny verdict and, under best-effort auto, ask the user about an objection."
       .. " Store ok for the confirm chain, which preserves the operator's decision."
       .. " Calls without an await context are blocked.",
     source = [==[
@@ -479,6 +503,12 @@ return function(op, name, input, ctx, info)
 
   local action, reason = registry.call("fn.risk_verdict", name, input, ctx)
 
+  if action == "ask" then
+    if not entries.ask_override(name, input, ctx, reason) then
+      return false, "classifier: " .. tostring(reason) .. "; the user declined the call"
+    end
+    action, reason = "ok", "the user approved the call over a classifier objection"
+  end
   if action ~= "ok" then
     return false, "classifier: " .. tostring(reason)
   end

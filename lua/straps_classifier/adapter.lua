@@ -6,13 +6,15 @@ M.SYSTEM = "You are a one-shot policy classifier. The user message is a JSON obj
 
 local DEFAULTS = {
   typesafe = { model = "jev-latest", votes = 3 },
-  anthropic = { model = "claude-sonnet-5", max_tokens = 4000, timeout_ms = 30000 },
+  anthropic = { model = "claude-sonnet-5-5", max_tokens = 16000, timeout_ms = 60000 },
 }
+
+local EFFORTS = { low = true, medium = true, high = true, xhigh = true, max = true }
 
 function M.validate(value)
   if value == nil then return end
   assert(type(value) == "table" and getmetatable(value) == nil, "best_effort adapter must be a table")
-  local allowed = { name = true, model = true, max_tokens = true, timeout_ms = true, votes = true }
+  local allowed = { name = true, model = true, max_tokens = true, timeout_ms = true, votes = true, effort = true }
   for key in pairs(value) do assert(allowed[key], "unknown best_effort adapter option: " .. tostring(key)) end
   assert(DEFAULTS[value.name] ~= nil, "best_effort adapter name must be typesafe or anthropic")
   assert(value.model == nil or (type(value.model) == "string" and value.model:find("%S")),
@@ -26,6 +28,10 @@ function M.validate(value)
     assert(value.name == "anthropic", "best_effort adapter timeout_ms applies only to anthropic; typesafe uses timeout_ms")
     assert(type(value.timeout_ms) == "number" and value.timeout_ms % 1 == 0 and value.timeout_ms >= 1000
       and value.timeout_ms <= 120000, "best_effort adapter timeout_ms must be an integer from 1000 to 120000")
+  end
+  if value.effort ~= nil then
+    assert(value.name == "anthropic", "best_effort adapter effort applies only to anthropic")
+    assert(EFFORTS[value.effort], "best_effort adapter effort must be low, medium, high, xhigh or max")
   end
   if value.votes ~= nil then
     assert(value.name == "typesafe", "best_effort adapter votes applies only to typesafe")
@@ -87,9 +93,23 @@ function M.encode_variant(payload, seed)
     .. ',"questions":' .. ordered(payload.questions, question_keys) .. "}"
 end
 
+function M.answer_schema(questions)
+  local properties, required = {}, {}
+  for id, question in pairs(questions) do
+    local options = vim.tbl_keys(question.criteria)
+    table.sort(options)
+    properties[id] = { type = "string", enum = options }
+    required[#required + 1] = id
+  end
+  table.sort(required)
+  return { type = "object", properties = properties, required = required, additionalProperties = false }
+end
+
 function M.anthropic_request(payload, spec)
   local content = vim.json.encode({ state = payload.state, questions = payload.questions })
-  return { model = spec.model, max_tokens = spec.max_tokens, system = M.SYSTEM,
+  local output_config = { format = { type = "json_schema", schema = M.answer_schema(payload.questions) } }
+  if spec.effort then output_config.effort = spec.effort end
+  return { model = spec.model, max_tokens = spec.max_tokens, system = M.SYSTEM, output_config = output_config,
     messages = { { role = "user", content = content } } }
 end
 

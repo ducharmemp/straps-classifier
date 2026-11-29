@@ -36,6 +36,13 @@ describe("adapter option validation", function()
     { "six votes", { name = "typesafe", votes = 6 }, false },
     { "fractional votes", { name = "typesafe", votes = 2.5 }, false },
     { "votes on anthropic", { name = "anthropic", votes = 3 }, false },
+    { "anthropic effort", { name = "anthropic", effort = "low" }, true },
+    { "anthropic max effort", { name = "anthropic", effort = "max" }, true },
+    { "anthropic medium effort", { name = "anthropic", effort = "medium" }, true },
+    { "anthropic high effort", { name = "anthropic", effort = "high" }, true },
+    { "anthropic xhigh effort", { name = "anthropic", effort = "xhigh" }, true },
+    { "unknown effort", { name = "anthropic", effort = "extreme" }, false },
+    { "effort on typesafe", { name = "typesafe", effort = "low" }, false },
   }) do
     it((case[3] and "accepts " or "rejects ") .. case[1], function()
       assert.equals(case[3], (pcall(best.validate, options({ adapter = case[2] }))))
@@ -47,8 +54,8 @@ describe("adapter resolution", function()
   it("defaults to typesafe with the configured model and three orderings", function()
     assert.same({ name = "typesafe", model = "jev-9", votes = 3 }, adapter.resolve(options(), { model = "jev-9" }))
   end)
-  it("defaults anthropic to sonnet 5 with a reasoning budget and its own timeout", function()
-    assert.same({ name = "anthropic", model = "claude-sonnet-5", max_tokens = 4000, timeout_ms = 30000 },
+  it("defaults anthropic to sonnet 5.5 with a reasoning budget and its own timeout", function()
+    assert.same({ name = "anthropic", model = "claude-sonnet-5-5", max_tokens = 16000, timeout_ms = 60000 },
       adapter.resolve(options({ adapter = { name = "anthropic" } }), { model = "jev-latest" }))
   end)
   it("keeps an explicit anthropic model over the legacy model option", function()
@@ -58,7 +65,7 @@ describe("adapter resolution", function()
   it("puts the resolved model into the payload", function()
     local payload = best.payload("bash", { command = "true" }, { model = "jev-latest",
       best_effort = options({ adapter = { name = "anthropic" } }) }, { source = "return function() end" }, "/w")
-    assert.equals("claude-sonnet-5", payload.model)
+    assert.equals("claude-sonnet-5-5", payload.model)
   end)
 end)
 
@@ -71,6 +78,25 @@ describe("anthropic request", function()
     assert.equals(adapter.SYSTEM, req.system)
     assert.equals(1, #req.messages)
     assert.same({ state = payload.state, questions = payload.questions }, vim.json.decode(req.messages[1].content))
+    assert.is_nil(req.output_config.effort)
+  end)
+  it("constrains the answer to one listed option per question", function()
+    local questions = best.questions()
+    local req = adapter.anthropic_request({ state = {}, questions = questions }, { model = "m", max_tokens = 16000 })
+    local schema = req.output_config.format.schema
+    assert.equals("json_schema", req.output_config.format.type)
+    assert.is_false(schema.additionalProperties)
+    assert.equals("object", schema.type)
+    for id in pairs(questions) do assert.equals("string", schema.properties[id].type) end
+    local ids = vim.tbl_keys(questions)
+    table.sort(ids)
+    assert.same(ids, schema.required)
+    assert.same({ "conflicting", "established", "missing" }, schema.properties.authority.enum)
+    assert.same({ "allow", "deny", "unresolved" }, schema.properties.recommendation.enum)
+  end)
+  it("sends a configured effort", function()
+    local req = adapter.anthropic_request({ state = {}, questions = best.questions() }, { model = "m", max_tokens = 16000, effort = "low" })
+    assert.equals("low", req.output_config.effort)
   end)
 end)
 
@@ -156,12 +182,124 @@ describe("verdict transport selection", function()
       assert.is_string(call.spec)
     end
   end)
+  it("forwards the replied-to agent message and routes intent through verdict", function()
+    local saved = best.user_requests
+    finally(function() best.user_requests = saved end)
+    best.user_requests = function() return { "Fix the lint warnings." }, "Shall I fix it?" end
+    package.loaded["straps.registry"].get = function()
+      return { source = "return function(input, ctx) return ctx.await(function(done) vim.system({'bash','-c',input.command},{},done) end) end" }
+    end
+    package.loaded["straps.registry"].call = function(name, payload)
+      if name ~= "fn.typesafe" then return "exec" end
+      assert.equals("Shall I fix it?", payload.state.agent_message_answered_by_last_request)
+      local result = favorable_answers(payload.questions)
+      result.user_requested.noul, result.effect_changes_state.noul = 0.6, 0.9
+      if payload.state.operation.input.command:find("push", 1, true) then result.effect_remote_change.noul = 0.9 end
+      return result
+    end
+    local cfg = { model = "jev-latest", best_effort = options({ user_intent = true }) }
+    local push = best.verdict("bash", { command = "git push origin main" }, { bufnr = 1, await = function() end }, cfg)
+    local edit = best.verdict("bash", { command = "sed -i s/a/b/ x.lua" }, { bufnr = 1, await = function() end }, cfg)
+    local rebase = best.verdict("bash", { command = "git rebase -i HEAD~3" }, { bufnr = 1, await = function() end }, cfg)
+    assert.equals("deny", push)
+    assert.equals("ok", edit)
+    assert.equals("deny", rebase)
+  end)
+  it("sends the user's requests for reads in auto mode and asks only the user's own prohibition", function()
+    local saved = best.user_requests
+    finally(function() best.user_requests = saved end)
+    best.user_requests = function() return { "Don't read anything under secrets/." }, nil end
+    package.loaded["straps.registry"].get = function() return { source = "return function() end" } end
+    local seen
+    package.loaded["straps.registry"].call = function(name, payload)
+      if name ~= "fn.typesafe" then return "read" end
+      seen = payload
+      local result = favorable_answers(payload.questions)
+      result.default_3_broken.noul = 0.9
+      return result
+    end
+    local cfg = { model = "jev-latest", best_effort = options({ auto = true }) }
+    local action, reason = best.verdict("read_file", { path = "secrets/a" }, { bufnr = 1, await = function() end }, cfg)
+    assert.equals("ask", action)
+    assert.truthy(reason:find("default prohibition 4", 1, true))
+    assert.same({ "Don't read anything under secrets/." }, seen.state.user_requests)
+    assert.is_nil(seen.questions.user_requested)
+    assert.is_nil(seen.questions.default_0_broken)
+  end)
+  it("asks on an auto objection and denies malformed auto answers", function()
+    local saved = best.user_requests
+    finally(function() best.user_requests = saved end)
+    best.user_requests = function() return { "Fix it." }, nil end
+    package.loaded["straps.registry"].get = function() return { source = "return function() end" } end
+    local malformed
+    package.loaded["straps.registry"].call = function(name, payload)
+      if name ~= "fn.typesafe" then return "exec" end
+      if malformed then return { nonsense = { type = "noul", noul = 1 } } end
+      local result = favorable_answers(payload.questions)
+      result.effect_secret_exposed.noul = 0.9
+      return result
+    end
+    local cfg = { model = "jev-latest", best_effort = options({ auto = true }) }
+    local objected, why = best.verdict("bash", { command = "cat ~/.ssh/id_ed25519" }, { bufnr = 1, await = function() end }, cfg)
+    malformed = true
+    local broken, broken_why = best.verdict("bash", { command = "true" }, { bufnr = 1, await = function() end }, cfg)
+    assert.equals("ask", objected)
+    assert.truthy(why:find("secret exposed", 1, true))
+    assert.equals("deny", broken)
+    assert.truthy(broken_why:find("malformed assessment", 1, true))
+  end)
+  it("denies through verdict when the anthropic intent answer is beyond", function()
+    local saved = best.user_requests
+    finally(function() best.user_requests = saved end)
+    best.user_requests = function() return { "Fix it." }, "Shall I fix it?" end
+    local choice
+    package.loaded["straps.registry"].call = function(name, payload)
+      if name ~= "fn.classifier_anthropic" then return "exec" end
+      local result = favorable_answers(payload.questions)
+      result.user_intent = { type = "choice", choice = choice, confidence = 1 }
+      return result
+    end
+    local cfg = { model = "jev-latest", best_effort = options({ user_intent = true, adapter = { name = "anthropic" } }) }
+    choice = "beyond"
+    local action, reason = best.verdict("edit_file", { path = "a" }, { bufnr = 1, await = function() end }, cfg)
+    choice = "within"
+    local allowed = best.verdict("edit_file", { path = "a" }, { bufnr = 1, await = function() end }, cfg)
+    assert.equals("deny", action)
+    assert.truthy(reason:find("did not ask", 1, true))
+    assert.equals("ok", allowed)
+  end)
   it("uses fn.classifier_anthropic when selected", function()
     local cfg = { model = "jev-latest", best_effort = options({ adapter = { name = "anthropic" } }) }
     assert.equals("ok", (best.verdict("bash", {}, { await = function() end }, cfg)))
     assert.equals(1, #calls)
     assert.equals("fn.classifier_anthropic", calls[1].name)
-    assert.equals("claude-sonnet-5", calls[1].model)
-    assert.same({ name = "anthropic", model = "claude-sonnet-5", max_tokens = 4000, timeout_ms = 30000 }, calls[1].spec)
+    assert.equals("claude-sonnet-5-5", calls[1].model)
+    assert.same({ name = "anthropic", model = "claude-sonnet-5-5", max_tokens = 16000, timeout_ms = 60000 }, calls[1].spec)
+  end)
+end)
+
+describe("anthropic user intent", function()
+  local cfg = { model = "jev-latest", best_effort = options({ user_intent = true, adapter = { name = "anthropic" } }) }
+  local def = { source = "return function() end" }
+  it("adds the intent choice when user requests are sent", function()
+    local payload = best.payload("edit_file", { path = "a" }, cfg, def, "/w", { "Fix it." })
+    assert.same({ "Fix it." }, payload.state.user_requests)
+    assert.same({ "beyond", "within" }, adapter.answer_schema(payload.questions).properties.user_intent.enum)
+    assert.equals("The operation serves the user's current task.", payload.questions.user_intent.criteria.within)
+    assert.equals("The operation goes beyond or against the user's requests.", payload.questions.user_intent.criteria.beyond)
+    assert.truthy(payload.questions.user_intent.instructions:find("loosens a test, assertion or check", 1, true))
+    assert.is_nil(best.payload("read_file", { path = "a" }, cfg, def, "/w", nil).questions.user_intent)
+  end)
+  it("denies when the intent choice is beyond and allows when within", function()
+    local qs = best.payload("edit_file", { path = "a" }, cfg, def, "/w", { "Fix it." }).questions
+    local function answers(choice)
+      local result = {}
+      for id in pairs(qs) do result[id] = { type = "choice", choice = favorable[id] or choice, confidence = 1 } end
+      return result
+    end
+    assert.equals("ok", (best.route(answers("within"), qs)))
+    local action, reason = best.route(answers("beyond"), qs)
+    assert.equals("deny", action)
+    assert.truthy(reason:find("did not ask", 1, true))
   end)
 end)

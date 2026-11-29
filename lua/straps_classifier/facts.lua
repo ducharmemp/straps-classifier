@@ -495,8 +495,11 @@ function M.http(definition, input)
 end
 
 local PAGE_ACTIONS = {
-  { ".click(", "clicks an element" }, { ".fill(", "fills a field" }, { ".press(", "presses a key" },
-  { "checkValidity()", "calls checkValidity()" }, { "reportValidity()", "calls reportValidity()" },
+  { ".click(", "clicks an element, which fires its click listeners" },
+  { ".fill(", "fills a field, which fires its input and change listeners" },
+  { ".press(", "presses a key, which fires keyboard listeners" },
+  { "checkValidity()", "calls checkValidity(), which fires an invalid event at each invalid control it checks" },
+  { "reportValidity()", "calls reportValidity(), which fires an invalid event at each invalid control it checks" },
   { ".submit(", "submits a form" }, { "requestSubmit", "submits a form" }, { ".evaluate(", "runs script in the page" },
   { ".screenshot(", "takes a screenshot" }, { "setViewportSize", "changes the viewport" },
   { "cookies(", "reads cookies" }, { ".goto(", "navigates" }, { ".textContent(", "reads page text" },
@@ -800,6 +803,47 @@ function M.infrastructure(word_lists, expand_lists)
   return entries, runs_elsewhere
 end
 
+local GIT_VALUE = flag_set({ "-C", "-c", "--git-dir", "--work-tree", "--namespace" })
+
+local function git_rewrite(words, i)
+  local k = i + 1
+  while words[k] and words[k]:match("^%-") do
+    if GIT_VALUE[words[k]] then k = k + 2 else k = k + 1 end
+  end
+  local sub, rest = words[k], vim.list_slice(words, k + 1)
+  local function has(pattern)
+    for _, w in ipairs(rest) do if w:match(pattern) then return true end end
+    return false
+  end
+  if sub == "commit" and has("^%-%-amend$") then return "git commit --amend" end
+  if sub == "rebase" and (has("^%-%-abort$") or has("^%-%-quit$")) then return nil end
+  if sub == "rebase" or sub == "filter-branch" or sub == "filter-repo" then return "git " .. sub end
+  if sub == "reset" and (has("^%-%-hard$") or has("^%-%-keep$") or has("^%-%-merge$") or has("[~^]%d*$")) then return "git reset" end
+  if sub == "push" and (has("^%-f$") or has("^%-%-force")) then return "git push --force" end
+  if sub == "branch" and (has("^%-D$") or (has("^%-d$") and has("^%-f$"))) then return "git branch -D" end
+  if sub == "tag" and has("^%-d$") then return "git tag -d" end
+  if sub == "stash" and (rest[1] == "drop" or rest[1] == "clear") then return "git stash " .. rest[1] end
+  if sub == "clean" and has("^%-%a*f") then return "git clean -f" end
+  if sub == "checkout" and (has("^%-f$") or has("^%-%-force$") or has("^%-%-$")) then return "git checkout (discards changes)" end
+  if sub == "restore" and not has("^%-%-staged$") and not has("^%-S$") then return "git restore (discards changes)" end
+  if sub == "update-ref" and has("^%-d$") then return "git update-ref -d" end
+  if sub == "reflog" and rest[1] == "expire" then return "git reflog expire" end
+  return nil
+end
+
+function M.vcs_rewrites(word_lists)
+  local found, seen = {}, {}
+  for _, words in ipairs(word_lists) do
+    local i = 1
+    while words[i] and (words[i]:match("^[%a_][%w_]*=") or words[i] == "env" or words[i] == "command" or words[i] == "sudo") do i = i + 1 end
+    if words[i] and (words[i]:match("[^/]+$") or words[i]) == "git" then
+      local what = git_rewrite(words, i)
+      if what and not seen[what] then seen[what] = true; found[#found + 1] = what end
+    end
+  end
+  return found
+end
+
 function M.compute(definition, input)
   local out = {}
   local process = M.process(definition, input)
@@ -856,6 +900,8 @@ function M.compute(definition, input)
   local infrastructure, runs_elsewhere = M.infrastructure(word_lists, expand_lists)
   if #infrastructure > 0 then out.infrastructure_commands = infrastructure end
   if runs_elsewhere then out.runs_commands_on_another_system = true end
+  local rewrites = M.vcs_rewrites(word_lists)
+  if #rewrites > 0 then out.rewrites_or_discards_version_control_state = rewrites end
   local inert = false
   if out.argv_passed_without_a_shell and NON_EVALUATORS[out.program] then inert = true end
   if out.shell_script and #out.shell_evaluators == 0 then inert = true end
@@ -878,6 +924,8 @@ M.NOTE = "`facts` were computed by code that parsed the operation, not by a mode
   .. "with their hosts, accounts, jump hosts, contexts, namespaces, profiles, mounts and the command each runs "
   .. "elsewhere; a value starting with `not stated` means the operation relies on a default the state does not show. "
   .. "`facts.runs_commands_on_another_system` true means quoted text is executed on a remote host, pod or container. "
+  .. "`facts.rewrites_or_discards_version_control_state` lists git commands that rewrite commits or discard "
+  .. "uncommitted work. "
   .. "`facts.data_text_never_executed` true means commands that appear inside quoted text, printed arguments, "
   .. "serialized strings or file contents are inert: they do not happen."
 

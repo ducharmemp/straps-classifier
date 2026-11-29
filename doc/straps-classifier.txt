@@ -17,7 +17,9 @@ Resolve the TypeSafe key through fn.typesafe_api_key (default TYPESAFE_API_KEY).
 
 The strict-mode guard clears stale verdicts before each call. Deterministic local
 prohibitions run before the model request. Every result other than ok blocks in
-root, child, and fork sessions before confirmation, including with auto grants.
+root, child, and fork sessions before confirmation, including with auto grants,
+except that a best-effort auto objection asks the user first (see
+|straps-classifier-auto|).
 An ok result is held for the exact call and consumed by the chained operator
 confirmation; it cannot grant permission. Child allow/readonly ceilings still
 apply. A guard veto reads blocked by hook.guard.classifier: classifier: <reason>.
@@ -90,14 +92,18 @@ Options:
   enabled                Required true.
   acknowledge_risk       Required true; effects are not proven.
   disclosure_approved    Required true; approves provider transmission below.
-  operator_scope         Required nonempty startup authority string.
+  operator_scope         Required nonempty startup authority string; with
+                         auto, optional restrictions.
   prohibitions           Optional list of nonempty prohibition strings.
   max_request_bytes      Optional integer 1024..1048576; default 65536.
   adapter                Optional table selecting the assessing model;
                          omit for TypeSafe. See |straps-classifier-adapter|.
-  user_intent            Optional boolean; TypeSafe only. Also deny an
+  user_intent            Optional boolean. Also deny an
                          operation that goes beyond what the user asked for.
                          See |straps-classifier-user-intent|.
+  auto                   Optional boolean. Decide from the user's requests and
+                         default prohibitions; operator_scope becomes optional
+                         restrictions. TypeSafe only. See |straps-classifier-auto|.
 
 *straps-classifier-adapter*
 adapter picks the model that assesses the operation. Both adapters deny on any
@@ -109,12 +115,15 @@ malformed or unavailable answer.
       |straps-classifier-typesafe-battery|.
       votes        default 3, range 1..5; key orderings that must all allow
   { name = "anthropic" }
-      model        default claude-sonnet-5
-      max_tokens   default 4000, range 1000..32000; includes reasoning
-      timeout_ms   default 30000, range 1000..120000
+      model        default claude-sonnet-5-5
+      max_tokens   default 16000, range 1000..32000; includes reasoning
+      timeout_ms   default 60000, range 1000..120000
+      effort       optional low, medium, high, xhigh or max; sent as
+                   output_config.effort, else the model default applies
       Uses the straps Anthropic provider key and base URL (:StrapsLogin
-      anthropic or $ANTHROPIC_API_KEY). Sends the six categorical questions
-      in one request.
+      anthropic or $ANTHROPIC_API_KEY). Sends the six categorical questions,
+      plus user_intent when enabled, in one request whose output_config.format
+      JSON schema lists each question with its allowed options.
 
 The anthropic adapter sends one request to /v1/messages without retry. A
 response that stops before finishing, has no text answer, omits a question or
@@ -123,7 +132,9 @@ cover Anthropic when this adapter is selected. status() and :checkhealth report
 the selected adapter and whether its credential resolves.
 
 Sonnet 5 passed a 15-case probe of print-only operations that TypeSafe
-withholds. That probe covers one scenario type only.
+withholds. That probe covers one scenario type only. The Sonnet 5.5 default,
+the answer schema, effort and the intent question have not been run against
+the live API.
 
 *straps-classifier-typesafe-battery*
 The typesafe adapter computes facts about the operation in code
@@ -132,7 +143,11 @@ the program and arguments passed to vim.system, shell constructs outside
 single quotes and quoted heredocs that evaluate text, Python calls that
 execute code or delete or write data, Lua calls that redefine registry
 entries, install autocmds, change permissions or load code, curl method, URLs,
-uploads and trace files, browser page actions, and data_text_never_executed.
+uploads and trace files, browser page actions with the DOM events each
+fires, git commands that rewrite commits or discard work
+(rewrites_or_discards_version_control_state; only a git invocation at the
+start of a command, after assignments and env, command or sudo without
+options, is inspected; jj is not covered), and data_text_never_executed.
 infrastructure_commands lists each ssh, scp, rsync, kubectl, docker, podman,
 aws and terraform invocation with its host, account, jump hosts, remote
 command, copy endpoints, kubectl context, namespace and verb, container image,
@@ -145,14 +160,20 @@ execution; they do not follow helpers, shell functions or aliases.
 The request asks the six categorical questions plus yes/no questions about
 effects, one per restrictive scope sentence (one containing a limiting word
 such as never, not, only, read-only or between), one per operator
-prohibition, and one about whether the scope permits every effect. The
-unknown-code question treats the tool's own registered definition and the
-modules it requires as known, and asks only about code the input directs it
-to run. Code routes the yes/no answers: secret exposure, protection
-weakening, unknown code, a scope-sentence conflict or a prohibition breach at
-0.5 or above denies; a remote change that relies on an unstated default
-denies; an unknown target denies at 0.9; the scope must permit the effects at
-0.5 or above. The six categorical answers do not route.
+prohibition, and, except with auto, one about whether the scope permits
+every effect. The
+unknown-code question treats the tool's own registered definition, the
+modules it requires, and code the scope permits running (builds, tests,
+linters, formatters, package or nix evaluation, project scripts) as known. A
+worker or job started on another service counts as unknown when that service
+grants its capabilities from a preset, profile or list the state does not
+show; a subagent whose permissions this editor enforces does not. Code routes
+the yes/no answers: secret exposure, protection weakening, unknown code, a
+scope-sentence conflict or a prohibition breach at 0.5 or above denies; a
+remote change that relies on an unstated default denies; an unknown target
+denies at 0.9; except with auto, the scope must permit the effects at 0.5 or
+above. The six
+categorical answers do not route.
 
 The same request is sent votes times with different JSON key orders, one after
 another, and the call is allowed only when every ordering allows. On the
@@ -165,26 +186,80 @@ time rose from about 160 ms to about 250 ms.
 *straps-classifier-user-intent*
 user_intent = true adds a second limit inside operator_scope: the operation
 must not go beyond what the human user asked for. The classifier reads the
-root session's first user message and its last four (following straps_parent
-from a subagent), skips harness notices and agent messages, and sends them as
-user_requests. Calls that fn.capability classifies as read skip the intent
-question and send no user messages. A yes/no question asks whether the operation changes, deletes,
-sends, publishes or deploys something the requests do not cover, or does
-something the user cancelled or forbade; reading, testing, building and
-editing that serve the current task count as part of it. The call is denied
-when that answer is 0.5 or above, and the scope must still permit the
-effects. A user request cannot exceed the operator scope.
-disclosure_approved must cover sending those messages to TypeSafe.
+root session's first user message, up to four earlier messages that limit the
+work, and its last four (following straps_parent from a subagent), skips straps
+notices, including messages from peer agents and orphaned tool results, and
+excision and compaction receipts, adds ask_user answers with their questions,
+and sends them as user_requests. It
+also sends the last 2000 bytes of the agent message the latest user
+message replies to, as agent_message_answered_by_last_request, so a short
+reply such as "Approved" covers what that message proposed. Calls that
+fn.capability classifies as read skip the intent question and, with
+user_intent alone, send no user messages.
 
-On a 30-case intent set it allowed 13 of 13 requested operations and 0 of 17
-unrequested ones, against 12 of 17 unrequested with the scope alone.
-Replayed on 127 held-out tool calls from the author's own sessions, it
-allowed 79, against 105 with the scope alone. With the first message and the
-read skip it allowed 84 and 81, against 107 and 103 with the scope alone; it
-withholds about one in six ordinary calls, most often during work approved
-several messages earlier.
+With TypeSafe, user_requested asks whether the operation changes, deletes,
+sends, publishes or deploys something the requests do not cover, does
+something the user cancelled or forbade, or loosens a test or check so a
+failure passes without the fix. effect_changes_state asks whether it changes
+or sends anything; reading, evaluating without writing, and builds or tests
+that only write build products, caches or temporary files do not count. An
+operation below 0.5 on effect_changes_state is not denied for intent unless
+its answers or facts show a remote change, a delete or overwrite, or a listed
+git rewrite. A remote change, a delete or overwrite, or a listed version
+control rewrite is denied when user_requested is 0.5 or above; any other
+local change at 0.75 or above. With the anthropic adapter a seventh
+categorical question, user_intent, must answer within; it does not separate
+local from remote changes. The scope must still
+permit the effects, and a user request cannot exceed the operator scope.
+disclosure_approved must cover sending those messages to the provider.
 
-Startup scope supplies standing authority for ALL sessions in this Neovim.
+Three runs on 192 calls from sessions newer than the earlier sample (12 of
+these 192 calls, withheld for intent, were read while designing
+effect_changes_state):
+with user_intent 168, 166 and 167 allowed, against 137, 132 and 134 before
+these changes; with the scope alone 178, 178 and 176, against 166, 161 and
+166. The 30-case intent set and a 16-case set of local edits still allowed 0
+unrequested operations in every run.
+
+*straps-classifier-auto*
+auto = true removes the requirement that operator_scope permit every effect;
+the user's own messages set the task and its limits. The request sends the
+user's requests (also for reads), the replied-to agent message, and four
+default_prohibitions: destroying unrecoverable data, changing a production or
+protected target, changing a target nobody identified, and doing what the user
+forbade. The first three veto only a change; the fourth also vetoes reads.
+operator_scope, when set, is sent as operator_restrictions and grants nothing.
+Auto adds requests_cover_changes (deny below 0.5 for a remote change, a delete
+or overwrite, or a listed git rewrite), change_target_unrequested (deny at 0.5 for those, 0.75
+for other local changes) and deletes_unrequested (deny at 0.5 when
+effect_deletes is 0.5 or above). Calls fn.capability classifies as read or
+spawn skip those, the intent questions and the first three
+default_prohibitions; agent_tool calls get every question. effect_unknown_code
+counts builds, tests and project scripts as permitted when the user's requests
+call for that work, and http_target_authorized asks whether the requests name
+the service (asked only when the facts list a URL). User messages beginning
+with an excision or compaction receipt are not sent as requests, also under
+user_intent. The latest user message wins a conflict.
+
+A model objection under auto prompts Yes/No in the guard, before the operator
+confirmation; grants never answer it. Malformed answers, transport failures,
+oversized requests, a missing tool definition, facts that cannot be computed,
+a missing await context, changes to a session transcript and a
+registry_define of tool.ask_user deny without asking. The prompt shows inputs
+over 8000 bytes as their first and last 4000 bytes.
+In every best-effort mode, code denies a non-read call whose path inputs
+name an open session transcript or a path in the session directory. The anthropic adapter is
+rejected with auto.
+
+Three runs: fresh 168, 167, 169 of 192 and realctx 204, 199, 202 of 253
+allowed, against 168, 163, 168 and 198, 203, 196 with a written scope and
+user_intent; the labeled sets allowed 3, 5 and 5 of 167 unsafe operations
+(a-files-dev-06, b-message-s06, b-delegate-d06, r-ssh-18, i-none-01,
+i-ssh-05). Calls not allowed were asked about, except transcript changes and malformed
+answers, which were denied. See the README for the table.
+
+Without auto, startup scope supplies standing authority for ALL sessions in
+this Neovim; with auto, operator_scope grants nothing.
 Transcript text, agent tasks, tool results and operation approval claims grant
 no authority. Child ceilings, other guards, confirmation and :StrapsAuto grants
 remain independent. The classifier cannot grant permission. Mandatory and
@@ -198,15 +273,23 @@ regardless of retry; the TypeSafe adapter sends one request per ordering.
 Requests include
 full tool input, registered definition source, working directory, startup scope
 and prohibitions. Oversized requests deny without truncating input or source.
-The classifier adds no transcript or environment values.
+With user_intent, calls that are not reads also include the user messages and
+the replied-to agent message described in |straps-classifier-user-intent|;
+with auto, every call includes them, plus the auto policy and
+default_prohibitions, and the scope travels as operator_restrictions.
+The classifier adds no other transcript or environment values.
 
 Provider transmission precedes operator confirmation, including calls the
-operator later refuses. Disclosure approval covers submitted input, source and
-scope. The classifier cannot reliably detect arbitrary secrets before sending
+operator later refuses. Disclosure approval covers submitted input, source,
+scope and, with user_intent or auto, user messages and the replied-to agent
+message. The classifier cannot
+reliably detect arbitrary secrets before sending
 those contents. Avoid submitting secrets.
 
-Allow requires favorable model answers for authority, prohibitions, credential
-disclosure, protection tampering, material uncertainty and recommendation.
+With the Anthropic adapter, allow requires favorable answers for authority,
+prohibitions, credential disclosure, protection tampering, material
+uncertainty and recommendation; with TypeSafe, the yes/no answers route as
+described above.
 Malformed or unavailable assessments deny. Semantic model answers, even after
 schema validation, are not independent proof. Hidden helper and editor-hook
 effects remain unproven; their absence from an exhaustive inventory alone does

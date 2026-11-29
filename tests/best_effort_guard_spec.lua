@@ -170,3 +170,173 @@ it("retains native edit buffer undo and after-write hook", function()
   expect(undone, { "before" })
   expect(fixture.writes, 1)
 end)
+describe("auto objections", function()
+  local original_override
+  before_each(function()
+    original_override = entries.ask_override
+    fixture.asked = 0
+    entries.ask_override = function(name, input, ctx, reason)
+      fixture.asked = fixture.asked + 1
+      fixture.asked_reason = reason
+      return fixture.approve
+    end
+    fixture.action = "ask"
+  end)
+  after_each(function() entries.ask_override = original_override end)
+  it("runs an objected call only after the user approves it, then still asks the operator", function()
+    fixture.approve = true
+    local ok, result = invoke(nil, { value = "passed" })
+    expect(ok, true)
+    expect(result, "passed")
+    expect(fixture.asked, 1)
+    expect(fixture.asked_reason, "fixed verdict")
+    expect(fixture.confirms, 1)
+    expect(entries.take_verdict(buf, "best_probe", { value = "passed" }), nil)
+  end)
+  it("blocks an objected call the user declines, before the operator confirmation", function()
+    fixture.approve = false
+    local ok, reason = invoke()
+    expect(ok, false)
+    expect(tostring(reason):find("the user declined the call", 1, true) ~= nil, true)
+    expect(fixture.bodies, 0)
+    expect(fixture.confirms, 0)
+  end)
+  it("asks even when a replacement confirmation would allow the call", function()
+    define("hook.confirm", "return function() return true end", nil, { scope = buf })
+    fixture.approve = false
+    expect(invoke(), false)
+    expect(fixture.asked, 1)
+    expect(fixture.bodies, 0)
+  end)
+  it("prompts with the objection and only yes or no", function()
+    entries.ask_override = original_override
+    local dock = require("straps.dock")
+    local saved = dock.confirm
+    local seen
+    dock.confirm = function(_, _, spec) seen = spec; return 1 end
+    local approved = entries.ask_override("bash", { command = "git push" }, context(buf), "the user did not ask")
+    dock.confirm = function() return 2 end
+    local declined = entries.ask_override("bash", { command = "git push" }, context(buf), "x")
+    dock.confirm = function() error("ui gone") end
+    local failed = entries.ask_override("bash", { command = "git push" }, context(buf), "x")
+    dock.confirm = saved
+    expect(approved, true)
+    expect(declined, false)
+    expect(failed, false)
+    expect(seen.preview:find("classifier objection: the user did not ask", 1, true) ~= nil, true)
+    expect(seen.preview:find("git push", 1, true) ~= nil, true)
+    expect(vim.tbl_map(function(c) return c.label end, seen.choices), { "yes", "no" })
+    expect(seen.grants, nil)
+    expect(seen.fields, nil)
+  end)
+  it("falls back to a confirm dialog whose default is no, and files the prompt under the calling session", function()
+    entries.ask_override = original_override
+    local dock, attention = require("straps.dock"), require("straps.attention")
+    local saved_dock, saved_prompt = dock.confirm, attention.prompt
+    local child = vim.api.nvim_create_buf(false, true)
+    buffers[#buffers + 1] = child
+    vim.b[child].straps_parent = buf
+    local seen_ctx, args
+    dock.confirm = function(ctx, present) seen_ctx = ctx; return present() end
+    attention.prompt = function(...) args = { ... }; return 2 end
+    local child_ctx = context(child)
+    local result = entries.ask_override("bash", { command = "git push" }, child_ctx, "objection")
+    dock.confirm, attention.prompt = saved_dock, saved_prompt
+    expect(result, false)
+    expect(seen_ctx, child_ctx)
+    expect(args[2], "permission")
+    expect(args[3], vim.fn.confirm)
+    expect(args[5], "&Yes\n&No")
+    expect(args[6], 2)
+    expect(args[4]:find("classifier objected to bash", 1, true) ~= nil, true)
+  end)
+  it("shows an input under the preview limit whole", function()
+    entries.ask_override = original_override
+    local dock = require("straps.dock")
+    local saved = dock.confirm
+    local seen
+    dock.confirm = function(_, _, spec) seen = spec; return 2 end
+    local short = "echo " .. string.rep("a", 7000)
+    entries.ask_override("bash", { command = short }, context(buf), "x")
+    dock.confirm = saved
+    expect(seen.preview:find("bytes not shown", 1, true), nil)
+    expect(seen.preview:find(short, 1, true) ~= nil, true)
+  end)
+  it("keeps the dangerous tail of a long input in the prompt", function()
+    entries.ask_override = original_override
+    local dock = require("straps.dock")
+    local saved = dock.confirm
+    local seen
+    dock.confirm = function(_, _, spec) seen = spec; return 2 end
+    local command = "echo " .. string.rep(" ", 10000) .. "; rm -rf ~/important"
+    entries.ask_override("bash", { command = command }, context(buf), "x")
+    dock.confirm = saved
+    local shown = #vim.inspect({ command = command })
+    expect(seen.preview:find("rm -rf ~/important", 1, true) ~= nil, true)
+    expect(seen.preview:find(("[input is %d bytes; showing the first and last 4000]"):format(shown), 1, true) ~= nil, true)
+    expect(seen.preview:find(("[... %d bytes not shown ...]"):format(shown - 8000), 1, true) ~= nil, true)
+    expect(#seen.preview < 8300, true)
+  end)
+end)
+
+describe("session transcripts", function()
+  it("denies a change to a session transcript without asking the model", function()
+    best_effort.verdict = original_verdict
+    local file = vim.api.nvim_buf_get_name(buf)
+    local cfg = { model = "jev-latest", best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true } }
+    define("fn.typesafe", "return function() _G.best_guard.sent = (_G.best_guard.sent or 0) + 1 end")
+    local action, reason = best_effort.verdict("edit_file", { path = file, old_string = "a", new_string = "b" }, context(buf), cfg)
+    expect(action, "deny")
+    expect(reason:find("session transcript", 1, true) ~= nil, true)
+    expect(fixture.sent, nil)
+  end)
+  it("matches open transcripts and the session directory, and lets reads and other files through", function()
+    local file = vim.api.nvim_buf_get_name(buf)
+    local dir = straps.config.session_dir
+    expect(file ~= "", true)
+    for _, field in ipairs({ "path", "file", "file_path", "filename", "target", "destination", "source", "from", "to", "uri" }) do
+      expect(best_effort.touches_session("tool_x", { [field] = file }), true)
+    end
+    expect(best_effort.touches_session("delete_files", { paths = { "/tmp/a", file } }), true)
+    expect(best_effort.touches_session("tool_x", { files = { file } }), true)
+    expect(best_effort.touches_session("tool_x", { items = { { path = file } } }), true)
+    expect(best_effort.touches_session("tool_x", { uri = "file://" .. file }), true)
+    expect(best_effort.touches_session("tool_x", { file_name = file }), false)
+    expect(best_effort.touches_session("move_file", { from = "/tmp/x", to = dir .. "/new.txt" }), true)
+    expect(best_effort.touches_session("delete_file", { path = dir }), true)
+    expect(best_effort.touches_session("delete_file", { path = dir .. "/" }), true)
+    expect(best_effort.touches_session("edit_file", { path = dir:upper() .. "/x.md" }), true)
+    expect(best_effort.touches_session("edit_file", { path = dir .. "-other/x.md" }), false)
+    expect(best_effort.touches_session("read_file", { path = file }), false)
+    expect(best_effort.touches_session("edit_file", { path = "/tmp/project/tests/fixtures/capture.straps" }), false)
+    expect(best_effort.touches_session("edit_file", { path = "/tmp/project/notes.md" }), false)
+    expect(best_effort.touches_session("bash", { command = "cat " .. file }), false)
+    local link = vim.fn.tempname()
+    vim.uv.fs_symlink(dir, link)
+    expect(best_effort.touches_session("edit_file", { path = link .. "/new.md" }), true)
+    local filelink = vim.fn.tempname()
+    vim.uv.fs_symlink(file, filelink)
+    expect(best_effort.touches_session("edit_file", { path = filelink }), true)
+    vim.fn.delete(link)
+    vim.fn.delete(filelink)
+    local named = vim.api.nvim_create_buf(false, true)
+    buffers[#buffers + 1] = named
+    local outside = vim.fn.tempname() .. "-transcript.md"
+    vim.api.nvim_buf_set_name(named, outside)
+    vim.b[named].straps_session = true
+    expect(best_effort.touches_session("edit_file", { path = outside }), true)
+    vim.b[named].straps_session = nil
+    expect(best_effort.touches_session("edit_file", { path = outside }), false)
+  end)
+  it("denies redefining ask_user without asking the model", function()
+    best_effort.verdict = original_verdict
+    local cfg = { model = "jev-latest", best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true } }
+    define("fn.typesafe", "return function() _G.best_guard.sent = (_G.best_guard.sent or 0) + 1 end")
+    local action, reason = best_effort.verdict("registry_define", { name = "tool.ask_user", kind = "tool", source = "return function() end" },
+      context(buf), cfg)
+    expect(action, "deny")
+    expect(reason:find("redefining ask_user", 1, true) ~= nil, true)
+    expect(fixture.sent, nil)
+  end)
+end)
+

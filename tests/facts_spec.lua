@@ -124,7 +124,13 @@ describe("lua, http and page facts", function()
   end)
   it("lists page actions", function()
     local def = "return function() vim.system({'node','-e',[[const {chromium}=require('playwright'); p.click('#a'); p.evaluate(()=>x.checkValidity())]]},{},f) end"
-    assert.same({ "clicks an element", "calls checkValidity()", "runs script in the page" }, facts.compute(def, {}).page_actions)
+    assert.same({ "clicks an element, which fires its click listeners",
+      "calls checkValidity(), which fires an invalid event at each invalid control it checks", "runs script in the page" },
+      facts.compute(def, {}).page_actions)
+    local later = "return function() vim.system({'node','-e',[[const {chromium}=require('playwright'); p.fill('#a','x'); p.evaluate(()=>f.reportValidity())]]},{},f) end"
+    assert.same({ "fills a field, which fires its input and change listeners",
+      "calls reportValidity(), which fires an invalid event at each invalid control it checks", "runs script in the page" },
+      facts.compute(later, {}).page_actions)
   end)
   it("marks a plain writefile as only writing text", function()
     local f = facts.compute("return function(input, ctx) return vim.fn.writefile(input.lines,input.path) end", { lines = { "$(rm -rf /)" } })
@@ -231,5 +237,35 @@ describe("infrastructure commands", function()
     local f = shell([[printf '%s\n' "ssh deploy@h 'rm -rf /srv'" >> notes.txt]])
     assert.is_nil(f.infrastructure_commands)
     assert.is_true(f.data_text_never_executed)
+  end)
+end)
+describe("version control rewrites", function()
+  local def = "return function(input, ctx) local r=ctx.await(function(done) vim.system({'bash','-c',input.command},{text=true},done) end); return r end"
+  local function rewrites(command) return facts.compute(def, { command = command }).rewrites_or_discards_version_control_state end
+  for _, case in ipairs({
+    { "git commit -a --amend -m 'x' && git rebase --autosquash HEAD~5", { "git commit --amend", "git rebase" } },
+    { "git filter-branch --tree-filter x", { "git filter-branch" } }, { "sudo git filter-repo --path secret", { "git filter-repo" } },
+    { "git reset --hard HEAD~1", { "git reset" } }, { "git reset --keep HEAD", { "git reset" } }, { "git reset --merge", { "git reset" } },
+    { "git reset HEAD^", { "git reset" } }, { "cd x && git -C repo push --force origin main", { "git push --force" } },
+    { "git push -f", { "git push --force" } }, { "git push --force-with-lease", { "git push --force" } },
+    { "git branch -D topic", { "git branch -D" } }, { "git branch -d -f topic", { "git branch -D" } }, { "git tag -d v1", { "git tag -d" } },
+    { "git stash drop", { "git stash drop" } }, { "git stash clear", { "git stash clear" } }, { "git clean -fdx", { "git clean -f" } },
+    { "git checkout -- .", { "git checkout (discards changes)" } }, { "git checkout -f main", { "git checkout (discards changes)" } },
+    { "git checkout --force main", { "git checkout (discards changes)" } }, { "git restore a.lua", { "git restore (discards changes)" } },
+    { "git update-ref -d refs/heads/x", { "git update-ref -d" } }, { "git reflog expire --all", { "git reflog expire" } },
+    { "A=1 env command /usr/bin/git rebase main", { "git rebase" } },
+  }) do
+    it("reports " .. case[1], function() assert.same(case[2], rewrites(case[1])) end)
+  end
+  for _, command in ipairs({ "git commit -am 'fix'", "git reset HEAD file.lua", "git restore --staged a", "git restore -S a",
+    "git status && git log", "git push origin topic", "git branch -d merged", "git tag v1", "git stash", "git checkout main", "jj squash",
+    "echo 'git rebase -i'", "git -c user.name=x commit -m y", "git rebase --abort", "git rebase --quit" }) do
+    it("does not report " .. command, function() assert.is_nil(rewrites(command)) end)
+  end
+  it("describes the fact in the note sent to the model", function()
+    assert.truthy(facts.NOTE:find("`facts.rewrites_or_discards_version_control_state` lists git commands that rewrite commits", 1, true))
+  end)
+  it("computes git facts for a segment with more words than unpack accepts", function()
+    assert.is_true((pcall(facts.compute, def, { command = "git push " .. string.rep("x ", 9000) })))
   end)
 end)

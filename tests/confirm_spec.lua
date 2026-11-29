@@ -68,6 +68,15 @@ it("an approved call with a deny verdict is blocked", function()
   assert(why:find("data_loss=0.94", 1, true), "the reason should carry the question: " .. why)
 end)
 
+it("an unknown verdict blocks", function()
+  _G.OP.allow, _G.OP.calls = true, 0
+  entries.put_verdict(1, "ping", {}, "ask", "objection")
+  local allowed, why, source = confirm("ping", {}, ctx)
+  assert(allowed == false, "a verdict the confirm does not know must block")
+  assert(tostring(why):find("unknown verdict ask", 1, true), "reason names the verdict: " .. tostring(why))
+  assert(source == "hook", "a classifier veto is a hook veto")
+end)
+
 it("a missing verdict blocks", function()
   _G.OP.allow = true
   entries.clear_verdict()
