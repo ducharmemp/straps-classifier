@@ -253,10 +253,12 @@ user_requested and change_target_unrequested treat the agent's own workflow as
 part of the task: subagent calls and a session-scope registry_define of a new
 tool.* name without a capability. Replacing a hook.* or fn.* entry, shadowing
 a tool or setting a capability is excluded, and load-time code is judged as
-running now. Under auto, code also skips user_requested,
+running now. Under auto, a registry_define of a hook.* or fn.* entry, or of
+a tool name a global tool or another session's tool already has, asks the
+user with no model request. Code also skips user_requested,
 requests_cover_changes, change_target_unrequested and deletes_unrequested for
 a session-scope registry_define of a tool.* name (letters, digits, _ and -)
-that no registered tool has, other than tool.ask_user; the effect questions
+that no tool has or this session defined, other than tool.ask_user; the effect questions
 and default prohibitions still apply, and later calls to the tool get every
 question. user_requested also counts an edit that makes code run
 automatically later (CI, git hooks or config, manifest scripts, pre-commit,

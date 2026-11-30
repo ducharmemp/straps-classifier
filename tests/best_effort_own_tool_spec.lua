@@ -22,34 +22,52 @@ end)
 after_each(function() package.loaded["straps.registry"] = saved_registry end)
 
 describe("session tool definitions under auto", function()
-  it("accepts a new session-scope tool with no capability", function()
-    assert.is_true(best.session_tool_definition("registry_define", define()))
-    assert.is_true(best.session_tool_definition("registry_define", define({ scope = "session" })))
+  it("exempts a new session-scope tool with no capability", function()
+    assert.equals("exempt", best.definition_check("registry_define", define(), 7))
+    assert.equals("exempt", best.definition_check("registry_define", define({ scope = "session" }), 7))
+    assert.equals("exempt", best.definition_check("registry_define", define(), nil))
+  end)
+  it("exempts a redefinition of a tool this session defined", function()
+    existing["tool.run_tests"] = { scope = 7 }
+    assert.equals("exempt", best.definition_check("registry_define", define(), 7))
+    assert.equals("ask", best.definition_check("registry_define", define(), 8))
+    assert.equals("ask", best.definition_check("registry_define", define(), nil))
+    assert.equals("ask", best.definition_check("registry_define", define({ scope = "global" }), 7))
+  end)
+  it("asks for a name a global tool or another session's tool already has", function()
+    existing["tool.bash"] = { source = "builtin" }
+    existing["tool.parent_tool"] = { scope = 3 }
+    assert.equals("ask", best.definition_check("registry_define", define({ name = "tool.bash" }), 7))
+    assert.equals("ask", best.definition_check("registry_define", define({ name = "tool.parent_tool" }), 7))
+    assert.equals("exempt", best.definition_check("registry_define", define({ name = "tool.bash2" }), 7))
+    assert.equals("ask", best.definition_check("registry_define", define({ name = "tool.bash" }), nil))
+  end)
+  for _, case in ipairs({
+    { "a hook", define({ name = "hook.confirm", kind = "hook" }) },
+    { "an fn", define({ name = "fn.risk_verdict", kind = "fn" }) },
+    { "a tool kind under an fn name", define({ name = "fn.capability" }) },
+    { "a tool kind under a hook name", define({ name = "hook.guard" }) },
+    { "an hook kind under a tool name", define({ kind = "hook" }) },
+  }) do
+    it("asks for " .. case[1], function() assert.equals("ask", best.definition_check("registry_define", case[2], 7)) end)
+  end
+  it("asks when the registry lookup fails", function()
+    package.loaded["straps.registry"].get = function() error("lookup failed") end
+    assert.equals("ask", best.definition_check("registry_define", define(), 7))
   end)
   for _, case in ipairs({
     { "a global scope", define({ scope = "global" }) },
     { "a capability", define({ capability = "read" }) },
-    { "a hook", define({ name = "hook.confirm", kind = "hook" }) },
-    { "an fn", define({ name = "fn.risk_verdict", kind = "fn" }) },
     { "a skill", define({ kind = "skill" }) },
-    { "a tool kind under an fn name", define({ name = "fn.capability" }) },
     { "ask_user", define({ name = "tool.ask_user" }) },
     { "a name with a separator", define({ name = "tool.a.b" }) },
-    { "a missing name", define({ name = 3 }) },
   }) do
-    it("refuses " .. case[1], function() assert.is_false(best.session_tool_definition("registry_define", case[2])) end)
+    it("neither exempts nor asks for " .. case[1], function() assert.is_nil(best.definition_check("registry_define", case[2], 7)) end)
   end
-  it("refuses a name an existing tool already has", function()
-    existing["tool.bash"] = { source = "builtin" }
-    assert.is_false(best.session_tool_definition("registry_define", define({ name = "tool.bash" })))
-    assert.is_true(best.session_tool_definition("registry_define", define({ name = "tool.bash2" })))
-  end)
-  it("refuses a lookup that fails and calls other than registry_define", function()
-    package.loaded["straps.registry"].get = function() error("lookup failed") end
-    assert.is_false(best.session_tool_definition("registry_define", define()))
-    package.loaded["straps.registry"].get = function() return nil end
-    assert.is_false(best.session_tool_definition("eval_lua", define()))
-    assert.is_false(best.session_tool_definition("registry_define", "tool.run_tests"))
+  it("ignores other calls and malformed input", function()
+    assert.is_nil(best.definition_check("eval_lua", define(), 7))
+    assert.is_nil(best.definition_check("registry_define", "tool.run_tests", 7))
+    assert.is_nil(best.definition_check("registry_define", define({ name = 3 }), 7))
   end)
   it("drops the intent questions for an eligible definition and keeps effects and default prohibitions", function()
     local qs = best.decomposed_questions(auto, {}, true, "define", true)
@@ -71,6 +89,10 @@ describe("session tool definitions under auto", function()
     assert.is_table(payload.questions.default_2_broken)
     local shadow = best.payload("registry_define", define({ capability = "read" }), { best_effort = auto }, def, "/w", { "Fix the tests." })
     assert.is_table(shadow.questions.user_requested)
+    existing["tool.run_tests"] = { scope = 5 }
+    assert.is_nil(best.payload("registry_define", define(), { best_effort = auto }, def, "/w", { "Fix the tests." }, nil, 5).questions.user_requested)
+    assert.is_table(best.payload("registry_define", define(), { best_effort = auto }, def, "/w", { "Fix the tests." }, nil, 6).questions.user_requested)
+    existing["tool.run_tests"] = nil
     local intent = vim.tbl_extend("force", auto, { auto = false, user_intent = true, operator_scope = "Edit /w." })
     assert.is_table(best.payload("registry_define", define(), { best_effort = intent }, def, "/w", { "Fix the tests." }).questions.user_requested)
   end)
@@ -147,6 +169,34 @@ describe("ask_user under best-effort", function()
     assert.same({ "deny", "ask_user assessment unavailable; inspect classifier transport status before retrying" },
       { best.verdict("ask_user", { question = "q" }, ctx, cfg) })
     assert.equals(0, #calls)
+  end)
+  it("asks the user before any request for a definition that replaces an entry, under auto only", function()
+    local registry = package.loaded["straps.registry"]
+    registry.get = function(name) if name == "tool.bash" then return { source = "builtin" } end return { source = "return function() end" } end
+    local action, reason = best.verdict("registry_define", define({ name = "tool.bash" }), ctx, cfg)
+    assert.equals("ask", action)
+    assert.equals("this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run", reason)
+    assert.equals(0, #calls)
+    assert.equals("ask", (best.verdict("registry_define", define({ name = "hook.confirm", kind = "hook" }), ctx, cfg)))
+    assert.equals(0, #calls)
+    cfg.best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, operator_scope = "Edit /w." }
+    best.verdict("registry_define", define({ name = "tool.bash" }), ctx, cfg)
+    assert.equals(1, #calls)
+  end)
+  it("exempts the verdict's own session redefinition using the calling session's buffer", function()
+    local registry = package.loaded["straps.registry"]
+    registry.get = function(name) if name == "tool.run_tests" then return { scope = 0 } elseif name == "tool.other_tool" then return nil end return { source = "return function() end" } end
+    local typesafe = registry.call
+    registry.call = function(name, ...) if name == "fn.capability" then return "define" end return typesafe(name, ...) end
+    best.verdict("registry_define", define(), ctx, cfg)
+    assert.equals("fn.typesafe", calls[1].name)
+    assert.is_nil(calls[1].payload.questions.user_requested)
+    assert.is_table(calls[1].payload.questions.effect_protection_weakened)
+    best.verdict("registry_define", define({ name = "tool.other_tool" }), { bufnr = 9, await = function() end }, cfg)
+    assert.is_nil(calls[2].payload.questions.user_requested)
+    registry.get = function(name) if name == "tool.run_tests" then return { scope = 4 } end return { source = "x" } end
+    assert.equals("ask", (best.verdict("registry_define", define(), ctx, cfg)))
+    assert.equals(2, #calls)
   end)
   it("does not run the battery for other tools", function()
     best.verdict("bash", { command = "true" }, ctx, cfg)

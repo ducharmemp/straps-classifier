@@ -48,12 +48,18 @@ M.AUTO_PROHIBITIONS = {
 
 local SESSION_INTERNAL = { spawn = true }
 
-function M.session_tool_definition(name, input)
-  if name ~= "registry_define" or type(input) ~= "table" or input.kind ~= "tool" then return false end
-  if type(input.name) ~= "string" or not input.name:match("^tool%.[%w_%-]+$") or input.name == "tool.ask_user" then return false end
-  if (input.scope ~= nil and input.scope ~= "session") or input.capability ~= nil then return false end
+function M.definition_check(name, input, bufnr)
+  if name ~= "registry_define" or type(input) ~= "table" or type(input.name) ~= "string" then return nil end
+  if input.kind == "hook" or input.kind == "fn" or input.name:match("^hook%.") or input.name:match("^fn%.") then return "ask" end
+  if input.kind ~= "tool" then return nil end
   local ok, existing = pcall(require("straps.registry").get, input.name)
-  return ok and existing == nil
+  if not ok then return "ask" end
+  local session = input.scope == nil or input.scope == "session"
+  if existing ~= nil and not (session and bufnr ~= nil and existing.scope == bufnr) then return "ask" end
+  if session and input.capability == nil and input.name ~= "tool.ask_user" and input.name:match("^tool%.[%w_%-]+$") then
+    return "exempt"
+  end
+  return nil
 end
 
 local function category(name, input)
@@ -432,7 +438,7 @@ function M.decomposed_questions(options, facts, check_intent, kind, own_tool)
   return result
 end
 
-function M.payload(name, input, cfg, definition, cwd, requests, replied_to)
+function M.payload(name, input, cfg, definition, cwd, requests, replied_to, bufnr)
   local options = cfg.best_effort
   local valid = pcall(M.validate, options)
   if not valid then return nil, "best-effort startup policy unavailable; operator must configure before sessions" end
@@ -456,7 +462,7 @@ function M.payload(name, input, cfg, definition, cwd, requests, replied_to)
     if not ok_facts then return nil, "operation facts could not be computed; simplify the operation" end
     result.state.facts = computed
     result.state.facts_note = facts_module.NOTE
-    result.questions = M.decomposed_questions(options, computed, check_intent, kind, options.auto == true and M.session_tool_definition(name, input))
+    result.questions = M.decomposed_questions(options, computed, check_intent, kind, options.auto == true and M.definition_check(name, input, bufnr) == "exempt")
     if options.auto then
       local defaults = {}
       for _, prohibition in ipairs(M.AUTO_PROHIBITIONS) do defaults[#defaults + 1] = prohibition.text end
@@ -596,6 +602,10 @@ function M.verdict(name, input, ctx, cfg)
   if name == "registry_define" and type(input) == "table" and input.name == "tool.ask_user" then
     return finish("deny", "redefining ask_user would let a tool write the user's answers; use the built-in ask_user")
   end
+  local options = type(cfg.best_effort) == "table" and cfg.best_effort or {}
+  if options.auto and M.definition_check(name, input, ctx.bufnr) == "ask" then
+    return finish("ask", "this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run")
+  end
   local ask = require("straps_classifier.questions")
   if ask.battery_kind(name) == "ask" then
     local bad = ask.check_ask_input(input)
@@ -613,11 +623,10 @@ function M.verdict(name, input, ctx, cfg)
   end
   local ok, definition = pcall(registry.get, "tool." .. tostring(name))
   local requests, replied_to = nil, nil
-  local options = type(cfg.best_effort) == "table" and cfg.best_effort or {}
   if options.auto or (options.user_intent and not M.reads_only(name, input)) then
     requests, replied_to = M.user_requests(ctx.bufnr)
   end
-  local payload, reason = M.payload(name, input, cfg, ok and definition or nil, vim.fn.getcwd(), requests, replied_to)
+  local payload, reason = M.payload(name, input, cfg, ok and definition or nil, vim.fn.getcwd(), requests, replied_to, ctx.bufnr)
   if not payload then return finish("deny", reason) end
   local adapter = require("straps_classifier.adapter")
   local spec = adapter.resolve(cfg.best_effort, cfg)
