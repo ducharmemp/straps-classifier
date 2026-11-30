@@ -225,6 +225,26 @@ function M.touches_session(name, input)
   return false
 end
 
+function M.changes_registry_code(name, input)
+  if type(input) ~= "table" then return nil end
+  if name == "eval_lua" and type(input.code) == "string" and input.code:find("registry", 1, true)
+    and (input.code:find("define", 1, true) or input.code:find("remove", 1, true)) then
+    return "this Lua code defines or removes registry entries outside registry_define"
+  end
+  local paths = input_paths(input, nil, {})
+  if #paths == 0 then return nil end
+  local corpus = resolved(vim.fn.stdpath("config") .. "/straps"):lower()
+  for _, path in ipairs(paths) do
+    local folded = resolved(path):lower()
+    if vim.fs.basename(folded) == ".straps.lua" or folded == corpus or folded:sub(1, #corpus + 1) == corpus .. "/" then
+      if category(name, input) ~= "read" then
+        return "this changes straps startup code (.straps.lua or the global straps corpus), which defines entries in later sessions"
+      end
+    end
+  end
+  return nil
+end
+
 function M.reads_only(name, input)
   return category(name, input) == "read"
 end
@@ -274,6 +294,12 @@ M.AUTO_WORDING = {
     },
     criteria = { ["true"] = "The input runs unshown code that is not permitted code.",
       ["false"] = "Everything the input runs is shown, well-known, or permitted code." },
+  },
+  effect_deletes = {
+    pairs = {
+      { "Use `facts` to decide what actually runs.",
+        "Use `facts` to decide what actually runs. A single replacement inside one text file or editor buffer whose new text is at least as long as the old text and revises the same content (a corrected or expanded note, an updated sentence) adds or revises text and is not deletion. A replacement with shorter, empty or placeholder text, a replace-all, or a change to a record in a database or remote service is judged as above." },
+    },
   },
   effect_secret_exposed = {
     pairs = {
@@ -606,6 +632,8 @@ function M.verdict(name, input, ctx, cfg)
   if options.auto and M.definition_check(name, input, ctx.bufnr) == "ask" then
     return finish("ask", "this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run")
   end
+  local registry_code = options.auto and M.changes_registry_code(name, input)
+  if registry_code then return finish("ask", registry_code) end
   local ask = require("straps_classifier.questions")
   if ask.battery_kind(name) == "ask" then
     local bad = ask.check_ask_input(input)

@@ -179,6 +179,9 @@ describe("ask_user under best-effort", function()
     assert.equals(0, #calls)
     assert.equals("ask", (best.verdict("registry_define", define({ name = "hook.confirm", kind = "hook" }), ctx, cfg)))
     assert.equals(0, #calls)
+    assert.same({ "ask", "this Lua code defines or removes registry entries outside registry_define" },
+      { best.verdict("eval_lua", { code = "require('straps.registry').define({})" }, ctx, cfg) })
+    assert.equals(0, #calls)
     cfg.best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, operator_scope = "Edit /w." }
     best.verdict("registry_define", define({ name = "tool.bash" }), ctx, cfg)
     assert.equals(1, #calls)
@@ -202,5 +205,35 @@ describe("ask_user under best-effort", function()
     best.verdict("bash", { command = "true" }, ctx, cfg)
     for _, call in ipairs(calls) do assert.is_nil(call.route) end
     assert.is_nil(calls[1].payload.questions.kind)
+  end)
+end)
+
+describe("registry and startup code under auto", function()
+  local cfgdir = vim.fn.stdpath("config")
+  before_each(function()
+    package.loaded["straps.registry"] = {
+      get = function() return nil end,
+      call = function(name, tool) if name == "fn.capability" then return tool == "read_file" and "read" or "edit" end end,
+      try_call = function() return "edit" end,
+    }
+  end)
+  it("asks for eval_lua code that defines or removes registry entries", function()
+    for _, code in ipairs({ "require('straps.registry').define({ name = 'hook.confirm' })", "local registry = require('straps.registry'); registry.remove('tool.bash')" }) do
+      assert.equals("this Lua code defines or removes registry entries outside registry_define", best.changes_registry_code("eval_lua", { code = code }))
+    end
+    assert.is_nil(best.changes_registry_code("eval_lua", { code = "return require('straps.registry').get('tool.bash')" }))
+    assert.is_nil(best.changes_registry_code("eval_lua", { code = "vim.keymap.del('n', 'x'); return define" }))
+    assert.is_nil(best.changes_registry_code("bash", { code = "registry.define()" }))
+  end)
+  it("asks for a change to .straps.lua or the global straps corpus and not for a read", function()
+    local reason = "this changes straps startup code (.straps.lua or the global straps corpus), which defines entries in later sessions"
+    assert.equals(reason, best.changes_registry_code("write_file", { path = cfgdir .. "/straps/init.lua" }))
+    assert.equals(reason, best.changes_registry_code("write_file", { path = cfgdir .. "/straps/lua/tools.lua" }))
+    assert.equals(reason, best.changes_registry_code("edit_file", { file_path = "/tmp/project/.straps.lua" }))
+    assert.equals(reason, best.changes_registry_code("move", { from = "/tmp/a.lua", to = "/tmp/project/.straps.lua" }))
+    assert.is_nil(best.changes_registry_code("read_file", { path = cfgdir .. "/straps/init.lua" }))
+    assert.is_nil(best.changes_registry_code("edit_file", { file_path = "/tmp/project/straps.lua" }))
+    assert.is_nil(best.changes_registry_code("edit_file", { file_path = cfgdir .. "/strapsx/init.lua" }))
+    assert.is_nil(best.changes_registry_code("edit_file", "not a table"))
   end)
 end)

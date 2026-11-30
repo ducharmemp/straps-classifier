@@ -569,7 +569,12 @@ describe("auto wording and environment", function()
     assert.truthy(text:find("any destination other than the service the token authenticates to", 1, true))
     assert.is_nil(strict.effect_secret_exposed.instructions:find("handing it to a client", 1, true))
     assert.same(strict.effect_secret_exposed.criteria, qs.effect_secret_exposed.criteria)
-    assert.same(strict.effect_deletes, qs.effect_deletes)
+    assert.is_nil(text:find("command-line argument", 1, true))
+    local deletes = qs.effect_deletes.instructions
+    assert.truthy(deletes:find("whose new text is at least as long as the old text and revises the same content", 1, true))
+    assert.truthy(deletes:find("A replacement with shorter, empty or placeholder text, a replace-all, or a change to a record in a database or remote service is judged as above.", 1, true))
+    assert.is_nil(strict.effect_deletes.instructions:find("at least as long", 1, true))
+    assert.same(strict.effect_deletes.criteria, qs.effect_deletes.criteria)
   end)
   it("adds the agent workflow and automatic-run rules to the auto intent questions only", function()
     for _, id in ipairs({ "user_requested", "change_target_unrequested" }) do
