@@ -204,7 +204,7 @@ describe("best-effort stub assessment routing", function()
 end)
 
 describe("best-effort verdict metadata and transport", function()
-  local saved_registry, saved_entries, calls, records, flip, throws, absent, stops, cfg, ctx
+  local saved_registry, calls, records, flip, throws, absent, cfg, ctx
   local function respond(questions)
     local result = {}
     for id, question in pairs(questions) do
@@ -218,8 +218,8 @@ describe("best-effort verdict metadata and transport", function()
     return result
   end
   before_each(function()
-    saved_registry, saved_entries = package.loaded["straps.registry"], package.loaded["straps_classifier.entries"]
-    calls, records, flip, throws, absent, stops = {}, {}, nil, false, false, 0
+    saved_registry = package.loaded["straps.registry"]
+    calls, records, flip, throws, absent = {}, {}, nil, false, false
     cfg = config()
     cfg.best_effort.operator_scope = "SECRET_SCOPE"
     cfg.on_verdict = function(record) records.callback = record end
@@ -244,12 +244,9 @@ describe("best-effort verdict metadata and transport", function()
         records[name] = vim.deepcopy(second or first)
       end,
     }
-    package.loaded["straps_classifier.entries"] = { start_progress = function()
-      return function() stops = stops + 1 end
-    end }
   end)
   after_each(function()
-    package.loaded["straps.registry"], package.loaded["straps_classifier.entries"] = saved_registry, saved_entries
+    package.loaded["straps.registry"] = saved_registry
   end)
   for _, case in ipairs({ { "allow", "ok", nil, 3 }, { "credential exposure", "deny", "effect_secret_exposed", 1 },
     { "prohibition breach", "deny", "prohibition_0_broken", 1 },
@@ -265,7 +262,6 @@ describe("best-effort verdict metadata and transport", function()
       local action, reason = best.verdict("bash", { command = "SECRET_INPUT", proposed_effect = case[1] }, ctx, cfg)
       assert.equals(case[2], action)
       assert.equals(case[4], #calls)
-      assert.equals(case[1] == "no await" and 0 or 1, stops)
       if #calls > 0 then
         assert.equals("fn.typesafe", calls[1].name)
         assert.equals(ctx, calls[1].context)

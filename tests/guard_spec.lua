@@ -432,39 +432,6 @@ it("a scoped session with no scoped confirm runs a call rated ok through the glo
   assert(not text:find("no verdict", 1, true), "the chain found no verdict:\n" .. text:sub(-400))
 end)
 
-it("a slow request echoes a classifying notice and clears it; a fast one echoes nothing", function()
-  local echoes = {}
-  local orig = vim.api.nvim_echo
-  vim.api.nvim_echo = function(chunks, ...)
-    echoes[#echoes + 1] = chunks[1][1]
-    return orig(chunks, ...)
-  end
-  local saved_delay = entries.PROGRESS_DELAY_MS
-  entries.PROGRESS_DELAY_MS = 30
-  local saved_fn = registry.get("fn.typesafe")
-  registry.define({ name = "fn.typesafe", kind = "fn", doc = "slow stub",
-    source = [[return function(payload, ctx)
-  ctx.await(function(resolve) vim.defer_fn(resolve, _G.TS.delay) end)
-  return {}
-end]] }, { scope = "global" })
-  local b = state.new_session()
-  _G.TS.delay = 150
-  registry.call("fn.risk_verdict", "ping", {}, await_ctx(b))
-  vim.wait(100, function() return false end)
-  local slow = vim.deepcopy(echoes)
-  echoes = {}
-  _G.TS.delay = 1
-  registry.call("fn.risk_verdict", "ping", {}, await_ctx(b))
-  vim.wait(100, function() return false end)
-  local fast = vim.deepcopy(echoes)
-  vim.api.nvim_echo = orig
-  entries.PROGRESS_DELAY_MS = saved_delay
-  registry.define({ name = "fn.typesafe", kind = "fn", doc = saved_fn.doc, source = saved_fn.source },
-    { scope = "global" })
-  assert(vim.deep_equal(slow, { "straps_classifier: classifying ping…", "" }), vim.inspect(slow))
-  assert(#fast == 0, "a fast request echoes nothing: " .. vim.inspect(fast))
-end)
-
 it("every classification is recorded", function()
   local total = select(1, audit.counts())
   assert(total.deny >= 4, "denies should be recorded, got " .. total.deny)

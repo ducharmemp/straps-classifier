@@ -145,7 +145,7 @@ describe("anthropic response parsing", function()
 end)
 
 describe("verdict transport selection", function()
-  local saved_registry, saved_entries, calls
+  local saved_registry, calls
   local function favorable_answers(questions)
     local result = {}
     for id, question in pairs(questions) do
@@ -158,7 +158,7 @@ describe("verdict transport selection", function()
     return result
   end
   before_each(function()
-    saved_registry, saved_entries = package.loaded["straps.registry"], package.loaded["straps_classifier.entries"]
+    saved_registry = package.loaded["straps.registry"]
     calls = {}
     package.loaded["straps.registry"] = {
       get = function() return { source = "return function() end" } end,
@@ -168,10 +168,9 @@ describe("verdict transport selection", function()
       end,
       try_call = function() end,
     }
-    package.loaded["straps_classifier.entries"] = { start_progress = function() return function() end end }
   end)
   after_each(function()
-    package.loaded["straps.registry"], package.loaded["straps_classifier.entries"] = saved_registry, saved_entries
+    package.loaded["straps.registry"] = saved_registry
   end)
   it("uses fn.typesafe by default, once per ordering", function()
     assert.equals("ok", (best.verdict("bash", {}, { await = function() end }, { model = "jev-latest", best_effort = options() })))

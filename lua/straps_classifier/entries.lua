@@ -35,48 +35,6 @@ function M.clear_verdict(bufnr)
   end
 end
 
-M.PROGRESS_DELAY_MS = 500
-
-local pending_progress = {}
-local displayed_progress
-
-local function render_progress()
-  local current
-  for i = #pending_progress, 1, -1 do
-    if pending_progress[i].eligible then
-      current = pending_progress[i]
-      break
-    end
-  end
-  if current == displayed_progress then return end
-  displayed_progress = current
-  local text = current and ("straps_classifier: classifying %s…"):format(current.name) or ""
-  vim.api.nvim_echo({ { text } }, false, {})
-end
-
-function M.start_progress(name)
-  local record = { name = tostring(name), eligible = false }
-  pending_progress[#pending_progress + 1] = record
-  local timer = vim.uv.new_timer()
-  timer:start(M.PROGRESS_DELAY_MS, 0, function()
-    if timer:is_closing() then return end
-    record.eligible = true
-    vim.schedule(render_progress)
-  end)
-  return function()
-    if timer:is_closing() then return end
-    timer:stop()
-    timer:close()
-    for i, pending in ipairs(pending_progress) do
-      if pending == record then
-        table.remove(pending_progress, i)
-        break
-      end
-    end
-    vim.schedule(render_progress)
-  end
-end
-
 function M.register(contextual)
   if contextual then return end
   local registry = require("straps.registry")
@@ -355,13 +313,11 @@ return function(name, input, ctx)
     return finish("deny", tostring(state_err), { failure = tostring(state_err) })
   end
   local labels = kind == "ask" and questions.option_labels(input) or nil
-  local stop_progress = require("straps_classifier.entries").start_progress(name)
   local ok_call, answers, err, usage = pcall(registry.call, "fn.typesafe", {
     state = state,
     model = cfg.model or "jev-latest",
     questions = questions.battery(kind, labels and #labels),
   }, ctx)
-  stop_progress()
   if not ok_call then
     answers, err = nil, answers
   end
