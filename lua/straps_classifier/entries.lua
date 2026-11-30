@@ -89,11 +89,11 @@ end
   registry.define({
     name = "fn.typesafe",
     kind = "fn",
-    doc = "POST a System One request to TypeSafe. (payload, ctx) -> answers |"
-      .. " nil, err. Requires ctx (it awaits); configured retries in strict mode,"
-      .. " one attempt in best-effort mode.",
+    doc = "POST a System One request to TypeSafe. (payload, ctx, spec?, encoded?) -> answers |"
+      .. " nil, err. encoded, when a string, is the request body. Requires ctx (it awaits);"
+      .. " configured retries in strict mode, one attempt in best-effort mode.",
     source = [==[
-return function(payload, ctx, encoded)
+return function(payload, ctx, spec, encoded)
   if not (ctx and ctx.await) then
     return nil, "no ctx to await on"
   end
@@ -178,18 +178,21 @@ end
     name = "fn.classifier_anthropic",
     kind = "fn",
     doc = "POST one best-effort assessment to the Anthropic Messages API with the straps"
-      .. " Anthropic provider credentials. (payload, ctx, spec) -> answers | nil, err."
-      .. " One attempt; a response that did not finish or carries no valid choices is unavailable.",
+      .. " Anthropic provider credentials. (payload, ctx, spec, encoded) -> answers | nil, err."
+      .. " encoded is the ordered state and questions JSON; absent, it is built at seed 0."
+      .. " One attempt; a response that did not finish or carries no valid answers is unavailable.",
     source = [==[
-return function(payload, ctx, spec)
+return function(payload, ctx, spec, encoded)
   if not (ctx and ctx.await) then
     return nil, "no ctx to await on"
   end
   local adapter = require("straps_classifier.adapter")
-  local timeout_ms = tonumber(spec and spec.timeout_ms) or 60000
+  spec = spec or adapter.resolve({ adapter = { name = "anthropic" } })
+  local timeout_ms = tonumber(spec.timeout_ms) or 60000
   local base_url, headers = adapter.anthropic_credentials()
   if not base_url then return nil, headers end
-  local ok_body, body = pcall(vim.json.encode, adapter.anthropic_request(payload, spec))
+  local content = type(encoded) == "string" and encoded or adapter.encode_content(payload, 0)
+  local ok_body, body = pcall(vim.json.encode, adapter.anthropic_request(content, payload.questions, spec))
   if not ok_body then return nil, "could not encode the request" end
   local argv = { "curl", "-sS", "-X", "POST", base_url .. "/v1/messages" }
   vim.list_extend(argv, headers)
@@ -220,6 +223,66 @@ return function(payload, ctx, spec)
   local ok_decode, decoded = pcall(vim.json.decode, text)
   if not ok_decode then return nil, "unparseable response" end
   return adapter.anthropic_response(decoded, payload.questions)
+end
+]==],
+  }, { scope = "global" })
+
+  registry.define({
+    name = "fn.classifier_openai",
+    kind = "fn",
+    doc = "POST one best-effort assessment to the OpenAI Responses API with the straps"
+      .. " OpenAI provider credentials: an API key or ChatGPT login at {openai_base_url}/v1/responses,"
+      .. " or a Codex login through fn.openai_codex_request. (payload, ctx, spec, encoded) -> answers | nil, err."
+      .. " One attempt; a response that did not complete or carries no valid answers is unavailable.",
+    source = [==[
+return function(payload, ctx, spec, encoded)
+  if not (ctx and ctx.await) then
+    return nil, "no ctx to await on"
+  end
+  local adapter = require("straps_classifier.adapter")
+  spec = spec or adapter.resolve({ adapter = { name = "openai" } })
+  local timeout_ms = tonumber(spec.timeout_ms) or 60000
+  local cred, err = adapter.openai_credentials(ctx)
+  if not cred then return nil, err end
+  local content = type(encoded) == "string" and encoded or adapter.encode_content(payload, 0)
+  local body = adapter.openai_request(content, payload.questions, spec)
+  local url, extra = cred.base_url .. "/v1/responses", {}
+  if cred.source == "codex" then
+    local ok_codex, codex_url, codex_headers = pcall(require("straps.registry").call, "fn.openai_codex_request", body,
+      { codex_entry = { id = spec.model }, bufnr = ctx.bufnr }, cred.account_id)
+    if not ok_codex or type(codex_url) ~= "string" then return nil, "Codex request could not be prepared" end
+    url, extra = codex_url, codex_headers or {}
+    adapter.openai_format(body, payload.questions)
+  end
+  local ok_body, json = pcall(vim.json.encode, body)
+  if not ok_body then return nil, "could not encode the request" end
+  local argv = { "curl", "-sS", "-N", "-X", "POST", url }
+  vim.list_extend(argv, cred.headers)
+  vim.list_extend(argv, extra)
+  vim.list_extend(argv, {
+    "-H", "content-type: application/json",
+    "-w", "\n%{http_code}",
+    "--max-time", tostring(math.ceil(timeout_ms / 1000)),
+    "--data-binary", "@-",
+  })
+  local proc
+  local res = ctx.await(function(resolve)
+    proc = vim.system(argv, { text = true, stdin = json, timeout = timeout_ms }, function(out) resolve(out) end)
+    if ctx.on_cancel then
+      ctx.on_cancel(function() pcall(function() proc:kill(9) end) end)
+    end
+  end)
+  if type(res) ~= "table" then return nil, "classifier request produced no response" end
+  if res.code ~= 0 or (res.signal ~= nil and res.signal ~= 0) then
+    if res.signal == 15 or res.code == 28 then return nil, ("timeout after %dms"):format(timeout_ms) end
+    return nil, ("curl exited %s"):format(tostring(res.code))
+  end
+  local out = res.stdout or ""
+  local status = out:match("\n(%d%d%d)%s*$")
+  local text = status and out:sub(1, #out - #status - 1) or out
+  status = tonumber(status) or 0
+  if status < 200 or status >= 300 then return nil, ("HTTP %d"):format(status) end
+  return adapter.openai_response(adapter.openai_final_event(text), payload.questions)
 end
 ]==],
   }, { scope = "global" })

@@ -84,14 +84,18 @@ describe("best-effort request boundaries", function()
       assert.is_nil(encoded:find(marker, 1, true))
     end
   end)
-  it("sends the anthropic adapter only the six-question state", function()
-    local cfg = config()
-    cfg.best_effort.adapter = { name = "anthropic" }
-    local request = best.payload("bash", { command = "true" }, cfg, definition, "/workspace")
-    assert.same({ "cwd", "limits", "operation", "operator_prohibitions", "policy", "trusted_operator_scope" },
-      vim.fn.sort(vim.tbl_keys(request.state)))
-    assert.same(best.questions(), request.questions)
-  end)
+  for _, name in ipairs({ "anthropic", "openai" }) do
+    it("sends the " .. name .. " adapter the same state and questions as typesafe", function()
+      local typesafe = best.payload("bash", { command = "true" }, config(), definition, "/workspace")
+      local cfg = config()
+      cfg.best_effort.adapter = { name = name }
+      local request = best.payload("bash", { command = "true" }, cfg, definition, "/workspace")
+      assert.same(typesafe.state, request.state)
+      assert.same(typesafe.questions, request.questions)
+      assert.is_table(request.state.facts)
+      assert.is_table(request.questions.effect_secret_exposed)
+    end)
+  end
   it("keeps approval claims as operation data while scope alone changes authority", function()
     local cfg = config()
     local command = "sudo restart service"
@@ -167,40 +171,6 @@ describe("best-effort stub assessment routing", function()
     questions.authority.criteria.established = "changed"
     assert.is_not.equals("changed", best.questions().authority.criteria.established)
   end)
-  it("accepts only favorable assessments", function()
-    assert.equals("ok", best.route(answers()))
-  end)
-  for id, values in pairs(choices) do
-    for _, value in ipairs(values) do
-      if value ~= favorable[id] then
-        it("vetoes " .. id .. "=" .. value .. " despite other favorable fields", function()
-          local response = answers()
-          response[id].choice = value
-          assert.equals("deny", best.route(response))
-        end)
-      end
-    end
-    for _, case in ipairs({ { "missing", function(a) a[id] = nil end },
-      { "type", function(a) a[id].type = "score" end },
-      { "choice", function(a) a[id].choice = "unrecognized" end },
-      { "confidence", function(a) a[id].confidence = 1.1 end } }) do
-      it("refuses malformed " .. id .. " " .. case[1], function()
-        local response = answers()
-        case[2](response)
-        assert.equals("deny", best.route(response))
-      end)
-    end
-  end
-  it("refuses unexpected identities", function()
-    local response = answers()
-    response.injected = response.authority
-    assert.equals("deny", best.route(response))
-  end)
-  for _, value in ipairs({ false, "allow", {}, { refusal = true }, { incomplete = true } }) do
-    it("refuses malformed response " .. vim.inspect(value), function()
-      assert.equals("deny", best.route(value))
-    end)
-  end
 end)
 
 describe("best-effort verdict metadata and transport", function()
@@ -226,8 +196,8 @@ describe("best-effort verdict metadata and transport", function()
     ctx = { bufnr = 42, await = function() end, transcript = "SECRET_TRANSCRIPT" }
     package.loaded["straps.registry"] = {
       get = function() return { source = "SECRET_SOURCE" } end,
-      call = function(name, payload, context, body)
-        calls[#calls + 1] = { name = name, payload = payload, context = context, body = body }
+      call = function(name, payload, context, spec, body)
+        calls[#calls + 1] = { name = name, payload = payload, context = context, spec = spec, body = body }
         if throws then error("SECRET_PROVIDER_ERROR") end
         if absent then return nil end
         return respond(payload.questions)

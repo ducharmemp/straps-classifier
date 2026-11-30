@@ -162,6 +162,23 @@ describe("ask_user under best-effort", function()
     assert.is_table(calls[3].payload.questions.default_3_broken)
     assert.equals("deny", action)
   end)
+  for _, case in ipairs({ { "anthropic", "fn.classifier_anthropic", "claude-sonnet-5-5" }, { "openai", "fn.classifier_openai", "gpt-6-luna" } }) do
+    it("sends the ask battery and the assessment to " .. case[2] .. " when " .. case[1] .. " is selected", function()
+      cfg.best_effort.adapter = { name = case[1] }
+      local names = {}
+      package.loaded["straps.registry"].call = function(name, payload)
+        if name == "fn.capability" then return "read" end
+        names[#names + 1] = name
+        calls[#calls + 1] = { name = name, payload = payload }
+        if payload.questions and payload.questions.kind == "ask" then return { vague_option = { noul = 0.1 } } end
+        return nil
+      end
+      best.verdict("ask_user", { question = "Which file?", options = { "a.lua", "b.lua" } }, ctx, cfg)
+      assert.same({ case[2], case[2] }, names)
+      assert.same({ state = { asked = "Which file?" }, model = case[3], questions = { kind = "ask", n = 2 } }, calls[1].payload)
+      assert.same({ answers = { vague_option = { noul = 0.1 } }, kind = "ask", labels = { "a.lua", "b.lua" } }, calls[2].route)
+    end)
+  end
   it("denies malformed input, a missing state and an unavailable provider without asking the user", function()
     assert.same({ "deny", "ask_user input must be a table" }, { best.verdict("ask_user", { question = "q", bad = true }, ctx, cfg) })
     assert.same({ "deny", "ask state unavailable" }, { best.verdict("ask_user", { question = "q", no_state = true }, ctx, cfg) })

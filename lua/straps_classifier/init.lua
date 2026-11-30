@@ -200,6 +200,9 @@ function M.status()
   if adapter and adapter.name == "anthropic" then
     local base_url, err = require("straps_classifier.adapter").anthropic_credentials()
     key_ok, key_err = base_url ~= nil, err
+  elseif adapter and adapter.name == "openai" then
+    local cred, err = require("straps_classifier.adapter").openai_credentials(nil, false)
+    key_ok, key_err = cred ~= nil, err
   else
     key_ok, key_err = pcall(function()
       return require("straps.registry").call("fn.typesafe_api_key")

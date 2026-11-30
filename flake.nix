@@ -16,11 +16,11 @@
         pname = "straps-classifier";
         version = self.shortRev or self.dirtyShortRev or "dev";
         src = self;
-        # curl is the only runtime dependency (fn.typesafe shells out to it).
+        # curl is the only runtime dependency (fn.typesafe and fn.classifier_* shell out to it).
         # Not wrapped in: surface it through the nixvim module's extraPackages,
         # which straps already does for its own provider.
         meta = {
-          description = "Risk classifier for straps.nvim tool calls, backed by TypeSafe's System One API";
+          description = "Risk classifier for straps.nvim tool calls, backed by TypeSafe's System One API, Anthropic or OpenAI";
           license = nixpkgs.lib.licenses.mit;
         };
       };
@@ -83,8 +83,9 @@
                   the config table in lua/straps_classifier/init.lua for every
                   key.
 
-                  Note that with this plugin enabled and no TypeSafe API key
-                  reachable, EVERY tool call is denied. That is deliberate: an
+                  Note that with this plugin enabled and no credential reachable
+                  for the selected adapter (a TypeSafe API key by default),
+                  EVERY tool call is denied. That is deliberate: an
                   unconfigured classifier knows nothing about the call in front
                   of it, and knowing nothing is suspicion, not permission.
                 '';

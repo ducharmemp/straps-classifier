@@ -31,7 +31,8 @@ function M.check()
     health.start("straps_classifier: api key")
     health.info("adapter: " .. tostring(s.adapter) .. " (" .. tostring(s.model) .. ")")
     if s.api_key then
-      health.ok(s.adapter == "anthropic" and "straps Anthropic provider key resolves" or "fn.typesafe_api_key resolves")
+      local resolves = { anthropic = "straps Anthropic provider key resolves", openai = "straps OpenAI provider key resolves" }
+      health.ok(resolves[s.adapter] or "fn.typesafe_api_key resolves")
     else
       health.warn("no key; every classified tool call is denied: " .. tostring(s.api_key_error))
     end

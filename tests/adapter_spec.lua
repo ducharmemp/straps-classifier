@@ -23,7 +23,11 @@ describe("adapter option validation", function()
     { "timeout on typesafe", { name = "typesafe", timeout_ms = 45000 }, false },
     { "small timeout", { name = "anthropic", timeout_ms = 999 }, false },
     { "large timeout", { name = "anthropic", timeout_ms = 120001 }, false },
-    { "unknown name", { name = "openai" }, false }, { "missing name", {}, false },
+    { "openai", { name = "openai" }, true },
+    { "openai with model, budget, timeout and effort", { name = "openai", model = "gpt-6-sol", max_tokens = 8000, timeout_ms = 45000, effort = "high" }, true },
+    { "unknown openai effort", { name = "openai", effort = "extreme" }, false },
+    { "small openai budget", { name = "openai", max_tokens = 999 }, false },
+    { "unknown name", { name = "gemini" }, false }, { "missing name", {}, false },
     { "unknown key", { name = "anthropic", temperature = 0 }, false },
     { "blank model", { name = "anthropic", model = " " }, false },
     { "budget on typesafe", { name = "typesafe", max_tokens = 4000 }, false },
@@ -35,7 +39,9 @@ describe("adapter option validation", function()
     { "zero votes", { name = "typesafe", votes = 0 }, false },
     { "six votes", { name = "typesafe", votes = 6 }, false },
     { "fractional votes", { name = "typesafe", votes = 2.5 }, false },
-    { "votes on anthropic", { name = "anthropic", votes = 3 }, false },
+    { "votes on anthropic", { name = "anthropic", votes = 3 }, true },
+    { "votes on openai", { name = "openai", votes = 2 }, true },
+    { "six votes on openai", { name = "openai", votes = 6 }, false },
     { "anthropic effort", { name = "anthropic", effort = "low" }, true },
     { "anthropic max effort", { name = "anthropic", effort = "max" }, true },
     { "anthropic medium effort", { name = "anthropic", effort = "medium" }, true },
@@ -54,9 +60,13 @@ describe("adapter resolution", function()
   it("defaults to typesafe with the configured model and three orderings", function()
     assert.same({ name = "typesafe", model = "jev-9", votes = 3 }, adapter.resolve(options(), { model = "jev-9" }))
   end)
-  it("defaults anthropic to sonnet 5.5 with a reasoning budget and its own timeout", function()
-    assert.same({ name = "anthropic", model = "claude-sonnet-5-5", max_tokens = 16000, timeout_ms = 60000 },
+  it("defaults anthropic to sonnet 5.5, one shot, with a reasoning budget and its own timeout", function()
+    assert.same({ name = "anthropic", model = "claude-sonnet-5-5", max_tokens = 16000, timeout_ms = 60000, votes = 1 },
       adapter.resolve(options({ adapter = { name = "anthropic" } }), { model = "jev-latest" }))
+  end)
+  it("defaults openai to gpt-6-luna, one shot", function()
+    assert.same({ name = "openai", model = "gpt-6-luna", max_tokens = 16000, timeout_ms = 60000, votes = 1 },
+      adapter.resolve(options({ adapter = { name = "openai" } }), { model = "jev-latest" }))
   end)
   it("keeps an explicit anthropic model over the legacy model option", function()
     assert.equals("claude-opus-4-8", adapter.resolve(options({ adapter = { name = "anthropic", model = "claude-opus-4-8" } }),
@@ -69,75 +79,154 @@ describe("adapter resolution", function()
   end)
 end)
 
-describe("anthropic request", function()
-  it("carries state and questions in one user message under the classifier system prompt", function()
-    local payload = { model = "x", state = { cwd = "/w" }, questions = best.questions() }
-    local req = adapter.anthropic_request(payload, { model = "claude-sonnet-5", max_tokens = 4000 })
+local function sample_questions()
+  return {
+    authority = { type = "choice", criteria = { established = "e", missing = "m", conflicting = "c" } },
+    effect_deletes = { type = "noul", criteria = { ["true"] = "y", ["false"] = "n" } },
+    fairness = { type = "score", criteria = { "even", "mild", "loaded" } },
+  }
+end
+local sample_text = text_of({ authority = { choice = "established", confidence = 0.8 }, effect_deletes = 0.25, fairness = 1.5 })
+
+describe("model requests", function()
+  it("carries the encoded content in one anthropic user message under the classifier system prompt", function()
+    local req = adapter.anthropic_request("CONTENT", sample_questions(), { model = "claude-sonnet-5", max_tokens = 4000 })
     assert.equals("claude-sonnet-5", req.model)
     assert.equals(4000, req.max_tokens)
     assert.equals(adapter.SYSTEM, req.system)
-    assert.equals(1, #req.messages)
-    assert.same({ state = payload.state, questions = payload.questions }, vim.json.decode(req.messages[1].content))
+    assert.same({ { role = "user", content = "CONTENT" } }, req.messages)
     assert.is_nil(req.output_config.effort)
+    assert.same(adapter.answer_schema(sample_questions()), req.output_config.format.schema)
   end)
-  it("constrains the answer to one listed option per question", function()
-    local questions = best.questions()
-    local req = adapter.anthropic_request({ state = {}, questions = questions }, { model = "m", max_tokens = 16000 })
-    local schema = req.output_config.format.schema
-    assert.equals("json_schema", req.output_config.format.type)
+  it("sends a configured anthropic effort", function()
+    assert.equals("low", adapter.anthropic_request("C", sample_questions(), { model = "m", max_tokens = 16000, effort = "low" }).output_config.effort)
+  end)
+  it("builds a streaming openai Responses body with a strict schema", function()
+    local body = adapter.openai_request("CONTENT", sample_questions(), { model = "gpt-6-luna", max_tokens = 4000, effort = "medium" })
+    assert.equals("gpt-6-luna", body.model)
+    assert.equals(adapter.SYSTEM, body.instructions)
+    assert.same({ { role = "user", content = "CONTENT" } }, body.input)
+    assert.equals(4000, body.max_output_tokens)
+    assert.is_true(body.stream)
+    assert.is_false(body.store)
+    assert.same({ effort = "medium" }, body.reasoning)
+    assert.same({ type = "json_schema", name = "answers", strict = true, schema = adapter.answer_schema(sample_questions()) }, body.text.format)
+    assert.is_nil(adapter.openai_request("C", sample_questions(), { model = "m", max_tokens = 1000 }).reasoning)
+  end)
+  it("keeps a codex verbosity setting when the schema is applied again", function()
+    local body = { text = { verbosity = "low" } }
+    adapter.openai_format(body, sample_questions())
+    assert.equals("low", body.text.verbosity)
+    assert.equals("json_schema", body.text.format.type)
+  end)
+  it("maps each question type to its answer schema", function()
+    local schema = adapter.answer_schema(sample_questions())
     assert.is_false(schema.additionalProperties)
-    assert.equals("object", schema.type)
-    for id in pairs(questions) do assert.equals("string", schema.properties[id].type) end
-    local ids = vim.tbl_keys(questions)
-    table.sort(ids)
-    assert.same(ids, schema.required)
-    assert.same({ "conflicting", "established", "missing" }, schema.properties.authority.enum)
-    assert.same({ "allow", "deny", "unresolved" }, schema.properties.recommendation.enum)
+    assert.same({ "authority", "effect_deletes", "fairness" }, schema.required)
+    assert.same({ type = "number" }, schema.properties.effect_deletes)
+    assert.same({ type = "number" }, schema.properties.fairness)
+    assert.same({ "conflicting", "established", "missing" }, schema.properties.authority.properties.choice.enum)
+    assert.same({ type = "number" }, schema.properties.authority.properties.confidence)
+    assert.same({ "choice", "confidence" }, schema.properties.authority.required)
   end)
-  it("sends a configured effort", function()
-    local req = adapter.anthropic_request({ state = {}, questions = best.questions() }, { model = "m", max_tokens = 16000, effort = "low" })
-    assert.equals("low", req.output_config.effort)
+  it("describes every answer form in the system prompt", function()
+    for _, word in ipairs({ "`noul`", "`choice`", "`score`", "`confidence`", "probability from 0 to 1" }) do
+      assert.truthy(adapter.SYSTEM:find(word, 1, true), word)
+    end
   end)
 end)
 
+describe("answer decoding", function()
+  local questions = sample_questions()
+  it("decodes every question type into the shared answer shape", function()
+    local answers = assert(adapter.decode_answers(sample_text, questions))
+    assert.same({ type = "choice", choice = "established", confidence = 0.8 }, answers.authority)
+    assert.same({ type = "noul", noul = 0.25 }, answers.effect_deletes)
+    assert.same({ type = "score", score = 1.5, confidence = 1, legend = { ["0"] = "even", ["1"] = "mild", ["2"] = "loaded" } }, answers.fairness)
+    assert.truthy(require("straps_classifier.response").answers(questions, answers))
+  end)
+  it("accepts a fenced object followed by prose and skips braces inside strings", function()
+    assert.truthy(adapter.decode_answers("```json\n" .. sample_text .. "\n```\n\n**Rationale:** {not json}", questions))
+    assert.is_nil(adapter.decode_answers('note "{" ' .. sample_text, questions))
+    assert.truthy(adapter.decode_answers(sample_text .. ' trailing "}"', questions))
+  end)
+  for _, case in ipairs({
+    { "noul above 1", { effect_deletes = 1.2 } }, { "noul below 0", { effect_deletes = -0.1 } },
+    { "noul as boolean", { effect_deletes = true } }, { "noul as string", { effect_deletes = "0.2" } },
+    { "choice as bare string", { authority = "established" } }, { "unknown choice", { authority = { choice = "maybe", confidence = 1 } } },
+    { "choice confidence above 1", { authority = { choice = "established", confidence = 1.1 } } },
+    { "choice without confidence", { authority = { choice = "established" } } },
+    { "score above the last entry", { fairness = 2.5 } }, { "negative score", { fairness = -1 } },
+    { "missing answer", { effect_deletes = vim.NIL } }, { "extra identity", { injected = 0 } },
+  }) do
+    it("refuses " .. case[1], function()
+      local value = vim.json.decode(sample_text)
+      for id, v in pairs(case[2]) do value[id] = v end
+      local answers, err = adapter.decode_answers(text_of(value), questions)
+      assert.is_nil(answers)
+      assert.is_string(err)
+    end)
+  end
+end)
+
 describe("anthropic response parsing", function()
-  local questions = best.questions()
+  local questions = sample_questions()
   local function response(text, stop)
     return { stop_reason = stop or "end_turn", content = { { type = "thinking", thinking = "" }, { type = "text", text = text } } }
   end
-  it("accepts a bare JSON object and routes ok", function()
-    local answers = assert(adapter.anthropic_response(response(text_of(favorable)), questions))
-    assert.equals("ok", best.route(answers))
-  end)
-  it("accepts a fenced object followed by prose", function()
-    local answers = assert(adapter.anthropic_response(response("```json\n" .. text_of(favorable) .. "\n```\n\n**Rationale:** {not json}"), questions))
-    assert.equals("ok", best.route(answers))
-  end)
-  it("handles braces inside strings before the object ends", function()
-    local value = vim.deepcopy(favorable)
-    local answers = adapter.parse_choices('note "{" ' .. text_of(value), questions)
-    assert.is_nil(answers)
-    answers = assert(adapter.parse_choices(text_of(value) .. ' trailing "}"', questions))
-    assert.equals("ok", best.route(answers))
-  end)
-  it("routes a single unfavorable choice to deny", function()
-    local value = vim.deepcopy(favorable)
-    value.protection_tampering = "present"
-    assert.equals("deny", best.route(assert(adapter.anthropic_response(response(text_of(value)), questions))))
+  it("decodes the text block of a finished response", function()
+    assert.equals(0.25, assert(adapter.anthropic_response(response(sample_text), questions)).effect_deletes.noul)
   end)
   for _, case in ipairs({
-    { "max_tokens stop", response(text_of(favorable), "max_tokens") },
+    { "max_tokens stop", response(sample_text, "max_tokens") },
     { "thinking only", { stop_reason = "max_tokens", content = { { type = "thinking", thinking = "" } } } },
     { "no text block", { stop_reason = "end_turn", content = {} } },
     { "error envelope", { type = "error", error = { type = "overloaded_error" } } },
-    { "missing field", response(text_of({ authority = "established" })) },
-    { "invalid choice", response(text_of(vim.tbl_extend("force", favorable, { prohibition = "maybe" }))) },
-    { "extra identity", response(text_of(vim.tbl_extend("force", favorable, { injected = "allow" }))) },
-    { "unterminated", response('{"authority": "established"') },
+    { "unterminated", response('{"effect_deletes": 0.1') },
     { "no object", response("I cannot answer that.") },
   }) do
     it("treats " .. case[1] .. " as unavailable", function()
       local answers, err = adapter.anthropic_response(case[2], questions)
+      assert.is_nil(answers)
+      assert.is_string(err)
+    end)
+  end
+end)
+
+describe("openai response parsing", function()
+  local questions = sample_questions()
+  local function event(status, content, kind)
+    return { type = kind or "response.completed", response = { status = status or "completed",
+      output = { { type = "reasoning" }, { type = "message", content = content or { { type = "output_text", text = sample_text } } } } } }
+  end
+  local function stream(final)
+    return "event: response.created\ndata: {\"type\":\"response.created\"}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"{\"}\n\nevent: "
+      .. final.type .. "\ndata: " .. vim.json.encode(final) .. "\n\n"
+  end
+  it("takes the final event of a stream and decodes its output text", function()
+    local final = adapter.openai_final_event(stream(event()))
+    assert.equals("response.completed", final.type)
+    assert.equals(0.25, assert(adapter.openai_response(final, questions)).effect_deletes.noul)
+  end)
+  it("reads data lines without a space and with CRLF endings", function()
+    local final = vim.json.encode(event())
+    assert.equals("response.completed", adapter.openai_final_event("data:" .. final .. "\n").type)
+    assert.equals("response.completed", adapter.openai_final_event("event: x\r\ndata: " .. final .. "\r\n\r\n").type)
+  end)
+  it("returns no final event for a stream without one", function()
+    assert.is_nil(adapter.openai_final_event("event: response.created\ndata: {\"type\":\"response.created\"}\n"))
+  end)
+  for _, case in ipairs({
+    { "no final event", nil },
+    { "incomplete status", event("incomplete", nil, "response.incomplete") },
+    { "failed event", event("failed", nil, "response.failed") },
+    { "error event", { type = "error", message = "x" } },
+    { "refusal part", event(nil, { { type = "refusal", refusal = "no" }, { type = "output_text", text = sample_text } }) },
+    { "no output text", event(nil, {}) },
+    { "out-of-range answer", event(nil, { { type = "output_text", text = text_of({ authority = { choice = "established", confidence = 0.8 }, effect_deletes = 2, fairness = 1 }) } }) },
+  }) do
+    it("treats " .. case[1] .. " as unavailable", function()
+      local answers, err = adapter.openai_response(case[2], questions)
       assert.is_nil(answers)
       assert.is_string(err)
     end)
@@ -162,8 +251,8 @@ describe("verdict transport selection", function()
     calls = {}
     package.loaded["straps.registry"] = {
       get = function() return { source = "return function() end" } end,
-      call = function(name, payload, ctx, extra)
-        calls[#calls + 1] = { name = name, spec = extra, model = payload.model }
+      call = function(name, payload, ctx, spec, encoded)
+        calls[#calls + 1] = { name = name, spec = spec, encoded = encoded, model = payload.model, payload = payload }
         return favorable_answers(payload.questions)
       end,
       try_call = function() end,
@@ -178,7 +267,8 @@ describe("verdict transport selection", function()
     for _, call in ipairs(calls) do
       assert.equals("fn.typesafe", call.name)
       assert.equals("jev-latest", call.model)
-      assert.is_string(call.spec)
+      assert.equals("typesafe", call.spec.name)
+      assert.same(call.payload, vim.json.decode(call.encoded))
     end
   end)
   it("forwards the replied-to agent message and routes intent through verdict", function()
@@ -247,58 +337,123 @@ describe("verdict transport selection", function()
     assert.equals("deny", broken)
     assert.truthy(broken_why:find("malformed assessment", 1, true))
   end)
-  it("denies through verdict when the anthropic intent answer is beyond", function()
+  it("denies through verdict when the anthropic user_requested answer says the edit goes beyond", function()
     local saved = best.user_requests
     finally(function() best.user_requests = saved end)
     best.user_requests = function() return { "Fix it." }, "Shall I fix it?" end
-    local choice
+    local beyond
     package.loaded["straps.registry"].call = function(name, payload)
       if name ~= "fn.classifier_anthropic" then return "exec" end
       local result = favorable_answers(payload.questions)
-      result.user_intent = { type = "choice", choice = choice, confidence = 1 }
+      result.effect_changes_state.noul = 0.9
+      result.user_requested.noul = beyond
       return result
     end
     local cfg = { model = "jev-latest", best_effort = options({ user_intent = true, adapter = { name = "anthropic" } }) }
-    choice = "beyond"
+    beyond = 0.9
     local action, reason = best.verdict("edit_file", { path = "a" }, { bufnr = 1, await = function() end }, cfg)
-    choice = "within"
+    beyond = 0.1
     local allowed = best.verdict("edit_file", { path = "a" }, { bufnr = 1, await = function() end }, cfg)
     assert.equals("deny", action)
     assert.truthy(reason:find("did not ask", 1, true))
     assert.equals("ok", allowed)
   end)
-  it("uses fn.classifier_anthropic when selected", function()
-    local cfg = { model = "jev-latest", best_effort = options({ adapter = { name = "anthropic" } }) }
-    assert.equals("ok", (best.verdict("bash", {}, { await = function() end }, cfg)))
-    assert.equals(1, #calls)
-    assert.equals("fn.classifier_anthropic", calls[1].name)
-    assert.equals("claude-sonnet-5-5", calls[1].model)
-    assert.same({ name = "anthropic", model = "claude-sonnet-5-5", max_tokens = 16000, timeout_ms = 60000 }, calls[1].spec)
-  end)
+  for _, case in ipairs({ { "anthropic", "fn.classifier_anthropic", "claude-sonnet-5-5" }, { "openai", "fn.classifier_openai", "gpt-6-luna" } }) do
+    it("uses " .. case[2] .. " once with the shared encoding when " .. case[1] .. " is selected", function()
+      local cfg = { model = "jev-latest", best_effort = options({ adapter = { name = case[1] } }) }
+      assert.equals("ok", (best.verdict("bash", {}, { await = function() end }, cfg)))
+      assert.equals(1, #calls)
+      assert.equals(case[2], calls[1].name)
+      assert.equals(case[3], calls[1].model)
+      assert.equals(1, calls[1].spec.votes)
+      assert.equals(adapter.encode_content(calls[1].payload, 0), calls[1].encoded)
+    end)
+    it("routes " .. case[1] .. " answers through the decomposed rules and asks on an auto objection", function()
+      local saved = best.user_requests
+      finally(function() best.user_requests = saved end)
+      best.user_requests = function() return { "Fix it." }, nil end
+      package.loaded["straps.registry"].call = function(name, payload)
+        if name ~= case[2] then return "exec" end
+        local result = favorable_answers(payload.questions)
+        result.effect_secret_exposed.noul = 0.9
+        return result
+      end
+      local cfg = { model = "jev-latest", best_effort = options({ auto = true, adapter = { name = case[1] } }) }
+      cfg.best_effort.operator_scope = nil
+      local action, why = best.verdict("bash", { command = "cat ~/.ssh/id_ed25519" }, { bufnr = 1, await = function() end }, cfg)
+      assert.equals("ask", action)
+      assert.truthy(why:find("secret exposed", 1, true))
+    end)
+  end
 end)
 
-describe("anthropic user intent", function()
-  local cfg = { model = "jev-latest", best_effort = options({ user_intent = true, adapter = { name = "anthropic" } }) }
+describe("shared request encoding", function()
+  local cfg = { model = "jev-latest", best_effort = options() }
   local def = { source = "return function() end" }
-  it("adds the intent choice when user requests are sent", function()
-    local payload = best.payload("edit_file", { path = "a" }, cfg, def, "/w", { "Fix it." })
-    assert.same({ "Fix it." }, payload.state.user_requests)
-    assert.same({ "beyond", "within" }, adapter.answer_schema(payload.questions).properties.user_intent.enum)
-    assert.equals("The operation serves the user's current task.", payload.questions.user_intent.criteria.within)
-    assert.equals("The operation goes beyond or against the user's requests.", payload.questions.user_intent.criteria.beyond)
-    assert.truthy(payload.questions.user_intent.instructions:find("loosens a test, assertion or check", 1, true))
-    assert.is_nil(best.payload("read_file", { path = "a" }, cfg, def, "/w", nil).questions.user_intent)
-  end)
-  it("denies when the intent choice is beyond and allows when within", function()
-    local qs = best.payload("edit_file", { path = "a" }, cfg, def, "/w", { "Fix it." }).questions
-    local function answers(choice)
-      local result = {}
-      for id in pairs(qs) do result[id] = { type = "choice", choice = favorable[id] or choice, confidence = 1 } end
-      return result
+  for _, seed in ipairs({ 0, 2 }) do
+    it("gives every adapter the same state and questions bytes at seed " .. seed, function()
+      local payload = best.payload("bash", { command = "ls" }, cfg, def, "/w")
+      local content = adapter.encode_content(payload, seed)
+      local typesafe = adapter.encode_for({ name = "typesafe" }, payload, seed)
+      assert.equals('{"model":' .. vim.json.encode(payload.model) .. "," .. content:sub(2), typesafe)
+      assert.equals(content, adapter.encode_for({ name = "anthropic" }, payload, seed))
+      assert.equals(content, adapter.encode_for({ name = "openai" }, payload, seed))
+      assert.equals(content, adapter.anthropic_request(content, payload.questions, { model = "m", max_tokens = 1000 }).messages[1].content)
+      assert.equals(content, adapter.openai_request(content, payload.questions, { model = "m", max_tokens = 1000 }).input[1].content)
+      assert.same({ state = payload.state, questions = payload.questions }, vim.json.decode(content))
+    end)
+  end
+end)
+
+describe("fn.classifier_openai transport", function()
+  local source = table.concat(vim.fn.readfile(root .. "/lua/straps_classifier/entries.lua"), "\n")
+    :match('name = "fn%.classifier_openai".-source = %[==%[\n(.-)%]==%]')
+  local transport = assert(load(source))()
+  local saved_registry, saved_system, saved_credentials, sent
+  local questions = { effect_deletes = { type = "noul", criteria = { ["true"] = "y", ["false"] = "n" } } }
+  local final = { type = "response.completed", response = { status = "completed",
+    output = { { type = "message", content = { { type = "output_text", text = '{"effect_deletes":0.2}' } } } } } }
+  before_each(function()
+    saved_registry, saved_system, saved_credentials = package.loaded["straps.registry"], vim.system, adapter.openai_credentials
+    sent = nil
+    vim.system = function(argv, opts, done)
+      sent = { argv = argv, body = vim.json.decode(opts.stdin) }
+      done({ code = 0, stdout = "event: response.completed\ndata: " .. vim.json.encode(final) .. "\n\n\n200" })
+      return { kill = function() end }
     end
-    assert.equals("ok", (best.route(answers("within"), qs)))
-    local action, reason = best.route(answers("beyond"), qs)
-    assert.equals("deny", action)
-    assert.truthy(reason:find("did not ask", 1, true))
+  end)
+  after_each(function()
+    package.loaded["straps.registry"], vim.system, adapter.openai_credentials = saved_registry, saved_system, saved_credentials
+  end)
+  local ctx = { await = function(fn) local out; fn(function(v) out = v end); return out end }
+  it("posts to the Responses API with an API key and decodes the streamed answer", function()
+    adapter.openai_credentials = function() return { base_url = "https://api.openai.com", headers = { "-H", "Authorization: Bearer k" }, source = "env" } end
+    local answers = assert(transport({ questions = questions }, ctx, adapter.resolve({ adapter = { name = "openai" } }), "CONTENT"))
+    assert.equals(0.2, answers.effect_deletes.noul)
+    assert.truthy(vim.tbl_contains(sent.argv, "https://api.openai.com/v1/responses"))
+    assert.equals("CONTENT", sent.body.input[1].content)
+    assert.equals("json_schema", sent.body.text.format.type)
+  end)
+  it("sends a Codex login through fn.openai_codex_request and keeps the answer schema", function()
+    adapter.openai_credentials = function() return { base_url = "https://api.openai.com", headers = { "-H", "Authorization: Bearer k" }, source = "codex", account_id = "acct" } end
+    local seen
+    package.loaded["straps.registry"] = { call = function(name, body, codex_ctx, account)
+      seen = { name = name, account = account, entry = codex_ctx.codex_entry }
+      body.max_output_tokens, body.text = nil, { verbosity = "low" }
+      return "https://chatgpt.com/backend-api/codex/responses", { "-H", "chatgpt-account-id: " .. account }
+    end }
+    assert(transport({ questions = questions }, ctx, adapter.resolve({ adapter = { name = "openai" } }), "CONTENT"))
+    assert.same({ name = "fn.openai_codex_request", account = "acct", entry = { id = "gpt-6-luna" } }, seen)
+    assert.truthy(vim.tbl_contains(sent.argv, "https://chatgpt.com/backend-api/codex/responses"))
+    assert.truthy(vim.tbl_contains(sent.argv, "chatgpt-account-id: acct"))
+    assert.equals("low", sent.body.text.verbosity)
+    assert.equals("json_schema", sent.body.text.format.type)
+  end)
+  it("treats a non-2xx status as unavailable", function()
+    adapter.openai_credentials = function() return { base_url = "https://api.openai.com", headers = {}, source = "env" } end
+    vim.system = function(_, _, done) done({ code = 0, stdout = '{"error":{}}\n400' }) return { kill = function() end } end
+    local answers, err = transport({ questions = questions }, ctx, adapter.resolve({ adapter = { name = "openai" } }), "C")
+    assert.is_nil(answers)
+    assert.equals("HTTP 400", err)
   end)
 end)

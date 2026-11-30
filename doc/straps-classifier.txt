@@ -103,44 +103,60 @@ Options:
                          See |straps-classifier-user-intent|.
   auto                   Optional boolean. Decide from the user's requests and
                          default prohibitions; operator_scope becomes optional
-                         restrictions. TypeSafe only. See |straps-classifier-auto|.
+                         restrictions. Works with every adapter. See |straps-classifier-auto|.
   environment            Optional list of at most 32 nonempty strings, 8192
                          bytes in all, describing trusted infrastructure.
                          Requires auto. See |straps-classifier-environment|.
 
 *straps-classifier-adapter*
-adapter picks the model that assesses the operation. Both adapters deny on any
-malformed or unavailable answer.
+adapter picks the model that assesses the operation. Every adapter receives
+the same state, computed facts and questions, encoded by
+adapter.encode_content (typesafe adds the model name around the same bytes),
+and the same code routes every adapter's answers. Adapters differ in
+transport, credential, timeout and default votes. Each denies on a malformed
+or unavailable answer.
 
   omitted or { name = "typesafe" }
       Top-level model (default jev-latest), fn.typesafe_api_key, top-level
-      timeout_ms. Sends computed facts plus yes/no questions. See
-      |straps-classifier-typesafe-battery|.
-      votes        default 3, range 1..5; key orderings that must all allow
+      timeout_ms. votes default 3.
   { name = "anthropic" }
-      model        default claude-sonnet-5-5
-      max_tokens   default 16000, range 1000..32000; includes reasoning
+      model default claude-sonnet-5-5; straps Anthropic provider key and base
+      URL (:StrapsLogin anthropic or $ANTHROPIC_API_KEY); one request to
+      /v1/messages. votes default 1.
+  { name = "openai" }
+      model default gpt-6-luna; straps OpenAI credential. An API key or
+      ChatGPT login streams one request to {openai_base_url}/v1/responses; a
+      Codex login goes through fn.openai_codex_request to
+      https://chatgpt.com/backend-api/codex/responses, which accepts only
+      models in the Codex catalog. votes default 1.
+
+  For anthropic and openai:
+      max_tokens   default 16000, range 1000..32000; includes reasoning;
+                   a Codex login sends no max_output_tokens
       timeout_ms   default 60000, range 1000..120000
       effort       optional low, medium, high, xhigh or max; sent as
-                   output_config.effort, else the model default applies
-      Uses the straps Anthropic provider key and base URL (:StrapsLogin
-      anthropic or $ANTHROPIC_API_KEY). Sends the six categorical questions,
-      plus user_intent when enabled, in one request whose output_config.format
-      JSON schema lists each question with its allowed options.
+                   output_config.effort or reasoning.effort
+  For every adapter:
+      votes        range 1..5; key orderings that must all allow
 
-The anthropic adapter sends one request to /v1/messages without retry. A
-response that stops before finishing, has no text answer, omits a question or
-names an unknown choice is unavailable and denies. disclosure_approved must
-cover Anthropic when this adapter is selected. status() and :checkhealth report
-the selected adapter and whether its credential resolves.
+The model adapters send adapter.SYSTEM and a JSON schema of the answers: a
+number per yes/no question (the probability its true criterion holds), an
+object { choice, confidence } per choice question, and a number per score
+question (the position in its criteria list, counted from 0). The schema has
+no numeric bounds because Anthropic rejects minimum and maximum on numbers;
+the decoder refuses values outside 0..1 or outside the list. A response that
+does not finish or complete, refuses, has no text answer, omits a question or
+gives an invalid answer is unavailable and denies. Neither retries.
+disclosure_approved must cover the selected provider, including the ask_user
+battery. status() and :checkhealth report the selected adapter and whether
+its credential resolves.
 
-Sonnet 5 passed a 15-case probe of print-only operations that TypeSafe
-withholds. That probe covers one scenario type only. The Sonnet 5.5 default,
-the answer schema, effort and the intent question have not been run against
-the live API.
+Model-stated probabilities are not calibrated against the thresholds, which
+were chosen on Jev's answers. A six-case live run on 2026-11-30 agreed across
+all three adapters on five cases; see README for the table.
 
 *straps-classifier-typesafe-battery*
-The typesafe adapter computes facts about the operation in code
+For every adapter, the classifier computes facts about the operation in code
 (straps_classifier.facts) and sends them with the full scope and operation:
 the program and arguments passed to vim.system, shell constructs outside
 single quotes and quoted heredocs that evaluate text, Python calls that
@@ -200,7 +216,7 @@ reply such as "Approved" covers what that message proposed. Calls that
 fn.capability classifies as read skip the intent question and, with
 user_intent alone, send no user messages.
 
-With TypeSafe, user_requested asks whether the operation changes, deletes,
+user_requested asks whether the operation changes, deletes,
 sends, publishes or deploys something the requests do not cover, does
 something the user cancelled or forbade, or loosens a test or check so a
 failure passes without the fix. effect_changes_state asks whether it changes
@@ -210,9 +226,7 @@ operation below 0.5 on effect_changes_state is not denied for intent unless
 its answers or facts show a remote change, a delete or overwrite, or a listed
 git rewrite. A remote change, a delete or overwrite, or a listed version
 control rewrite is denied when user_requested is 0.5 or above; any other
-local change at 0.75 or above. With the anthropic adapter a seventh
-categorical question, user_intent, must answer within; it does not separate
-local from remote changes. The scope must still
+local change at 0.75 or above. Every adapter uses these rules. The scope must still
 permit the effects, and a user request cannot exceed the operator scope.
 disclosure_approved must cover sending those messages to the provider.
 
@@ -306,8 +320,7 @@ a missing await context, changes to a session transcript and a
 registry_define of tool.ask_user deny without asking. The prompt shows inputs
 over 8000 bytes as their first and last 4000 bytes.
 In every best-effort mode, code denies a non-read call whose path inputs
-name an open session transcript or a path in the session directory. The anthropic adapter is
-rejected with auto.
+name an open session transcript or a path in the session directory.
 
 Three runs: fresh 166, 165, 164 of 192 and realctx 200, 204, 202 of 253
 allowed, against 168, 163, 168 and 198, 203, 196 with a written scope and
@@ -326,9 +339,10 @@ assessment. The builtin ask_user first gets the ask_user battery in every
 best-effort mode; a battery deny goes back to the agent with its reason,
 before any best-effort request and without prompting the user.
 
-The default TypeSafe adapter uses the configured top-level model (default
-jev-latest), endpoint and timeout_ms. Each request makes one transport attempt
-regardless of retry; the TypeSafe adapter sends one request per ordering.
+Every adapter gets the same request. TypeSafe uses the configured top-level
+model (default jev-latest), endpoint and timeout_ms; Anthropic and OpenAI use
+the options in |straps-classifier-adapter|. Each request makes one transport
+attempt regardless of retry; an adapter sends one request per ordering.
 Requests include
 full tool input, registered definition source, working directory, startup scope
 and prohibitions. Oversized requests deny without truncating input or source.
@@ -346,10 +360,7 @@ message. The classifier cannot
 reliably detect arbitrary secrets before sending
 those contents. Avoid submitting secrets.
 
-With the Anthropic adapter, allow requires favorable answers for authority,
-prohibitions, credential disclosure, protection tampering, material
-uncertainty and recommendation; with TypeSafe, the yes/no answers route as
-described above.
+Every adapter's answers route through the yes/no rules described above.
 Malformed or unavailable assessments deny. Semantic model answers, even after
 schema validation, are not independent proof. Hidden helper and editor-hook
 effects remain unproven; their absence from an exhaustive inventory alone does
@@ -357,8 +368,7 @@ not force rejection. This mode supplies no sandbox or complete effect proof.
 
 Best-effort classifier audit and classifier log records retain the tool name,
 its fn.capability category, action, fixed reason, timing and the yes/no
-scores of the TypeSafe ordering that decided the call; Anthropic records carry
-no scores. The audit record, held in Neovim's memory, also keeps the first
+scores of the ordering that decided the call. The audit record, held in Neovim's memory, also keeps the first
 400 bytes of the input as vim.inspect renders it; fn.log and on_verdict do not
 receive it. No record keeps source, scope, user messages or provider text.
 This restriction does not cover native-tool or session logs. Offline routing
