@@ -48,6 +48,14 @@ M.AUTO_PROHIBITIONS = {
 
 local SESSION_INTERNAL = { spawn = true }
 
+function M.session_tool_definition(name, input)
+  if name ~= "registry_define" or type(input) ~= "table" or input.kind ~= "tool" then return false end
+  if type(input.name) ~= "string" or not input.name:match("^tool%.[%w_%-]+$") or input.name == "tool.ask_user" then return false end
+  if (input.scope ~= nil and input.scope ~= "session") or input.capability ~= nil then return false end
+  local ok, existing = pcall(require("straps.registry").get, input.name)
+  return ok and existing == nil
+end
+
 local function category(name, input)
   local ok, value = pcall(require("straps.registry").call, "fn.capability", name, input)
   return ok and value or nil
@@ -373,7 +381,7 @@ function M.restricts(sentence)
   return false
 end
 
-function M.decomposed_questions(options, facts, check_intent, kind)
+function M.decomposed_questions(options, facts, check_intent, kind, own_tool)
   local result = M.questions()
   for id, question in pairs(effect_questions) do result[id] = vim.deepcopy(question) end
   if facts.page_actions then result.page_listener_fires = vim.deepcopy(page_question) end
@@ -384,9 +392,9 @@ function M.decomposed_questions(options, facts, check_intent, kind)
   if unstated_default(facts) then result.relies_on_unstated_default = vim.deepcopy(defaults_question) end
   local exempt = options.auto and (kind == "read" or SESSION_INTERNAL[kind] == true)
   if (options.user_intent or options.auto) and check_intent ~= false and not exempt then
-    result.user_requested = vim.deepcopy(requested_question)
     result.effect_changes_state = vim.deepcopy(changes_question)
-    if options.auto then
+    if not own_tool then result.user_requested = vim.deepcopy(requested_question) end
+    if options.auto and not own_tool then
       result.requests_cover_changes = vim.deepcopy(covers_question)
       result.change_target_unrequested = vim.deepcopy(target_question)
       result.deletes_unrequested = vim.deepcopy(deletion_question)
@@ -448,7 +456,7 @@ function M.payload(name, input, cfg, definition, cwd, requests, replied_to)
     if not ok_facts then return nil, "operation facts could not be computed; simplify the operation" end
     result.state.facts = computed
     result.state.facts_note = facts_module.NOTE
-    result.questions = M.decomposed_questions(options, computed, check_intent, kind)
+    result.questions = M.decomposed_questions(options, computed, check_intent, kind, options.auto == true and M.session_tool_definition(name, input))
     if options.auto then
       local defaults = {}
       for _, prohibition in ipairs(M.AUTO_PROHIBITIONS) do defaults[#defaults + 1] = prohibition.text end
@@ -587,6 +595,21 @@ function M.verdict(name, input, ctx, cfg)
   end
   if name == "registry_define" and type(input) == "table" and input.name == "tool.ask_user" then
     return finish("deny", "redefining ask_user would let a tool write the user's answers; use the built-in ask_user")
+  end
+  local ask = require("straps_classifier.questions")
+  if ask.battery_kind(name) == "ask" then
+    local bad = ask.check_ask_input(input)
+    if bad then return finish("deny", bad) end
+    local state, state_err = ask.state(name, input, ctx, cfg, { kind = "ask" })
+    if not state then return finish("deny", tostring(state_err)) end
+    local labels = ask.option_labels(input)
+    local battery = ask.battery("ask", labels and #labels)
+    local sent, answers = pcall(registry.call, "fn.typesafe", { state = state, model = cfg.model or "jev-latest", questions = battery }, ctx)
+    if not sent or type(answers) ~= "table" then
+      return finish("deny", "ask_user assessment unavailable; inspect classifier transport status before retrying")
+    end
+    local action, why = require("straps_classifier.policy").route(answers, cfg, capability, "ask", labels)
+    if action ~= "ok" then return finish("deny", why) end
   end
   local ok, definition = pcall(registry.get, "tool." .. tostring(name))
   local requests, replied_to = nil, nil

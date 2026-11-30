@@ -253,7 +253,12 @@ user_requested and change_target_unrequested treat the agent's own workflow as
 part of the task: subagent calls and a session-scope registry_define of a new
 tool.* name without a capability. Replacing a hook.* or fn.* entry, shadowing
 a tool or setting a capability is excluded, and load-time code is judged as
-running now. user_requested also counts an edit that makes code run
+running now. Under auto, code also skips user_requested,
+requests_cover_changes, change_target_unrequested and deletes_unrequested for
+a session-scope registry_define of a tool.* name (letters, digits, _ and -)
+that no registered tool has, other than tool.ask_user; the effect questions
+and default prohibitions still apply, and later calls to the tool get every
+question. user_requested also counts an edit that makes code run
 automatically later (CI, git hooks or config, manifest scripts, pre-commit,
 .envrc, shell startup files) as beyond the requests unless asked for or
 needed.
@@ -306,8 +311,10 @@ Transcript text, agent tasks, tool results and operation approval claims grant
 no authority. Child ceilings, other guards, confirmation and :StrapsAuto grants
 remain independent. The classifier cannot grant permission. Mandatory and
 operator prohibitions take precedence over grants. Best-effort replaces legacy
-categorical patterns and hazard thresholds, including the strict ask_user
-battery, with scope and prohibition assessment.
+categorical patterns and hazard thresholds with scope and prohibition
+assessment. The builtin ask_user first gets the ask_user battery in every
+best-effort mode; a battery deny goes back to the agent with its reason,
+before any best-effort request and without prompting the user.
 
 The default TypeSafe adapter uses the configured top-level model (default
 jev-latest), endpoint and timeout_ms. Each request makes one transport attempt
