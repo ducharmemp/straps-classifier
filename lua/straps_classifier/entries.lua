@@ -312,6 +312,19 @@ end
 ]==],
   })
 
+  registry.define_default({
+    name = "fn.classifier_audit_decide",
+    kind = "fn",
+    doc = "Record the user's answer to a classifier objection: (bufnr, record, decision) -> record | nil."
+      .. " record is the table fn.classifier_audit returned for the objected call; decision is 'approved',"
+      .. " 'declined' or 'prompt failed'. Redefine together with fn.classifier_audit.",
+    source = [==[
+return function(bufnr, record, decision)
+  return require("straps_classifier.audit").decide(bufnr, record, decision)
+end
+]==],
+  })
+
   -- ── fn.risk_verdict ───────────────────────────────────────────────────────
   -- Local rules, then one TypeSafe request, then policy. Fails closed: every
   -- path that cannot produce an answer returns "deny" with the cause.
@@ -319,8 +332,8 @@ end
     name = "fn.risk_verdict",
     kind = "fn",
     doc = "Classify one tool call. (name, input, ctx) -> action ('deny'|'ok'|'ask'),"
-      .. " reason. Fails closed: no key, HTTP error, timeout, unparseable"
-      .. " response, or no ctx to await on all return 'deny'.",
+      .. " reason, audit record (the table fn.classifier_audit returned, when it has a seq). Fails closed:"
+      .. " no key, HTTP error, timeout, unparseable response, or no ctx to await on all return 'deny'.",
     source = [==[
 return function(name, input, ctx)
   local plugin = require("straps_classifier")
@@ -347,7 +360,7 @@ return function(name, input, ctx)
       digest = vim.inspect(input):sub(1, 400),
       ms = math.floor((vim.uv.hrtime() - started) / 1e6),
     }, extra or {})
-    pcall(registry.try_call, "fn.classifier_audit", bufnr or 0, rec)
+    local _, stored = pcall(registry.try_call, "fn.classifier_audit", bufnr or 0, rec)
     pcall(registry.try_call, "fn.log", {
       ev = "classify", session = bufnr, tool = rec.tool, kind = kind, cap = rec.capability,
       action = action, reason = reason, ms = rec.ms,
@@ -356,7 +369,7 @@ return function(name, input, ctx)
       local snapshot = vim.deepcopy(rec)
       vim.schedule(function() pcall(cfg.on_verdict, snapshot) end)
     end
-    return action, reason
+    return action, reason, type(stored) == "table" and type(stored.seq) == "number" and stored or nil
   end
 
   local denied, why = local_rules.check(name, input, cfg)
@@ -467,7 +480,7 @@ function M.ask_override(name, input, ctx, reason)
   local spec = { name = tostring(name), title = "classifier objected: " .. tostring(name), preview = preview,
     choices = { { label = "yes", key = "y", index = 1 }, { label = "no", key = "n", index = 2 } } }
   local ok, choice = pcall(require("straps.dock").confirm, ctx, present, spec)
-  return ok and choice == 1
+  return ok and choice == 1, not ok
 end
 
 --- The confirm definition that was live before this plugin chained itself.
@@ -520,10 +533,13 @@ return function(op, name, input, ctx, info)
     return false, "classifier: " .. reason
   end
 
-  local action, reason = registry.call("fn.risk_verdict", name, input, ctx)
+  local action, reason, record = registry.call("fn.risk_verdict", name, input, ctx)
 
   if action == "ask" then
-    if not entries.ask_override(name, input, ctx, reason) then
+    local approved, failed = entries.ask_override(name, input, ctx, reason)
+    local decision = approved and "approved" or (failed and "prompt failed" or "declined")
+    pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, decision)
+    if not approved then
       return false, "classifier: " .. tostring(reason) .. "; the user declined the call"
     end
     action, reason = "ok", "the user approved the call over a classifier objection"

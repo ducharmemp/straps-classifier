@@ -785,6 +785,7 @@ M.PROTECTED = {
   "fn.risk_verdict",
   "fn.classifier_audit",
   "fn.classifier_audit_render",
+  "fn.classifier_audit_decide",
   "fn.capability",
   "fn.log",
   "hook.confirm",

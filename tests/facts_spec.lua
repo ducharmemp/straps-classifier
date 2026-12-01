@@ -269,3 +269,53 @@ describe("version control rewrites", function()
     assert.is_true((pcall(facts.compute, def, { command = "git push " .. string.rep("x ", 9000) })))
   end)
 end)
+describe("local version-control history", function()
+  local def = "return function(input, ctx) local r=ctx.await(function(done) vim.system({'bash','-c',input.command},{text=true},done) end); return r end"
+  local function history(command) return facts.compute(def, { command = command }).local_history_only end
+  for _, case in ipairs({
+    { "cd ~/code/x && jj abandon abc 2>&1 | tail -1; jj describe -m \"msg\"", { tools = { "jj" }, cd = "~/code/x" } },
+    { "jj describe -m \"a > b\"", { tools = { "jj" } } },
+    { "jj squash -u && jj new && jj log -r @", { tools = { "jj" } } },
+    { "jj op restore abc", { tools = { "jj" } } },
+    { "jj file list", { tools = { "jj" } } },
+    { "git commit -m x", { tools = { "git" } } },
+    { "git add a.lua && git commit -am 'msg -f'", { tools = { "git" } } },
+    { "jj log -r @ 2>&1 | tail -5", { tools = { "jj" } } },
+    { "jj log | head -n 20", { tools = { "jj" } } },
+    { "jj describe --message=x", { tools = { "jj" } } },
+    { "jj squash -u", { tools = { "jj" } } },
+    { "jj squash -m x", { tools = { "jj" } } },
+    { "git merge -m x topic", { tools = { "git" } } },
+    { "git log --oneline -5 >/dev/null", { tools = { "git" } } },
+    { "git status 2>/dev/null", { tools = { "git" } } },
+    { "cd /tmp/r && git rebase main && jj st", { tools = { "git", "jj" }, cd = "/tmp/r" } },
+  }) do
+    it("lists " .. case[1], function() assert.same(case[2], history(case[1])) end)
+  end
+  for _, command in ipairs({
+    "git log 2>|1", "echo x 2>&1 >~/.bashrc", "echo x > f", "git log >/dev/null.bak", "jj log < f", "GIT_DIR=x git commit",
+    "jj log -R /x", "jj new --config ui.editor=x", "jj diff --tool x", "jj squash -i", "jj describe -ri",
+    "git -C x commit", "git switch -f main", "git switch --forc main", "git rebase -i HEAD~2", "git rebase --exe=x",
+    "git rebase -xcmd", "git diff --outp=f", "git diff --ext-diff", "git bisect run x", "git config alias.x '!x'",
+    "cd $X && jj new", "cd \"~/x\" && jj new", "cd sub && jj new", "cd * && jj new", "cd -P /x && jj new", "cd ~bob && jj new",
+    "jj new; cd /x", "cd /a b && jj new", "jj git push", "git push", "git fetch", "git pull", "jj git fetch", "jj split",
+    "jj util exec -- x", "jj op abandon", "jj bookmark set main", "jj config set --repo x y", "jj fix", "jj resolve",
+    "jj new; env git push", "jj new; command git push", "jj new; /usr/bin/git push", "jj new; rm -rf x",
+    "jj new; curl -X POST x", "git merge --abort", "git add -p", "git commit", "jj describe", "jj commit", "git status; tail ~/.ssh/id_rsa",
+    "jj log | tail -f", "tail -5 && jj new", "git commit -m", "jj describe -m", "git rebase -m --exec=x main", "git log -m --output=x",
+    "git rebase -m main", "jj describe # -m x", "git commit # -m x", "jj squash", "jj describe -m x --edit", "jj log | head -n x",
+    "git commit -am", "git merge -m", "echo hi && jj new", "cd /tmp/r; jj new", "cd /tmp/r || jj new", "cd /tmp/r | jj new", "echo $(rm -rf ~)", "git log `x`", "printf \"%s\" \"$(x)\"", "echo hi", "cd /x",
+    ("jj log; "):rep(11) .. "git push", ("jj log; "):rep(12) .. "git push", "git log $X", "jj describe -m \"$MSG\"",
+    "cd /tmp/* && jj new", "cd /tmp/r{a,b} && jj new", "jj new --config=ui.editor=x", "jj log -R/x", "jj new --config-toml x",
+  }) do
+    it("does not list " .. command, function() assert.is_nil(history(command)) end)
+  end
+  it("is absent for argument lists and remote execution", function()
+    local argv = "return function(input, ctx) local r=ctx.await(function(done) vim.system(input.argv,{},done) end) return r end"
+    assert.is_nil(facts.compute(argv, { argv = { "git", "commit", "-m", "x" } }).local_history_only)
+    assert.is_nil(history("ssh host 'jj new'"))
+  end)
+  it("describes the fact in the note sent to the model", function()
+    assert.truthy(facts.NOTE:find("`facts.local_history_only` is present when", 1, true))
+  end)
+end)

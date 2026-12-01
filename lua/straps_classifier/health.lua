@@ -40,7 +40,8 @@ function M.check()
 
   health.start("straps_classifier: audit")
   local total, causes = require("straps_classifier.audit").counts()
-  health.info(("allows: %d, denies: %d"):format(total.allow, total.deny))
+  health.info(("allows: %d, asks: %d (approved %d, declined %d, prompt failed %d), denies: %d"):format(
+    total.allow or 0, total.ask or 0, total.approved or 0, total.declined or 0, total.prompt_failed or 0, total.deny or 0))
   local names = vim.tbl_keys(causes)
   table.sort(names)
   for _, cause in ipairs(names) do

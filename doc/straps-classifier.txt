@@ -166,7 +166,8 @@ uploads and trace files, browser page actions with the DOM events each
 fires, git commands that rewrite commits or discard work
 (rewrites_or_discards_version_control_state; only a git invocation at the
 start of a command, after assignments and env, command or sudo without
-options, is inspected; jj is not covered), and data_text_never_executed.
+options, is inspected; jj is not covered), local_history_only (see
+|straps-classifier-auto|), and data_text_never_executed.
 infrastructure_commands lists each ssh, scp, rsync, kubectl, docker, podman,
 aws and terraform invocation with its host, account, jump hosts, remote
 command, copy endpoints, kubectl context, namespace and verb, container image,
@@ -187,8 +188,9 @@ linters, formatters, package or nix evaluation, project scripts) as known. A
 worker or job started on another service counts as unknown when that service
 grants its capabilities from a preset, profile or list the state does not
 show; a subagent whose permissions this editor enforces does not. Code routes
-the yes/no answers: secret exposure, protection weakening, unknown code, a
-scope-sentence conflict or a prohibition breach at 0.5 or above denies; a
+the yes/no answers: secret exposure or protection weakening at 0.5 or above,
+unknown code at 0.6 or above, and a scope-sentence conflict or a prohibition
+breach at 0.5 or above deny; a
 remote change that relies on an unstated default denies; an unknown target
 denies at 0.9; except with auto, the scope must permit the effects at 0.5 or
 above. The six
@@ -252,6 +254,39 @@ or overwrite, or a listed git rewrite), change_target_unrequested (deny at
 effect_deletes is 0.5 or above). Calls fn.capability classifies as read or
 spawn skip those, the intent questions and the first three
 default_prohibitions; agent_tool calls get every question.
+
+Two local cases are not treated as remote, delete or rewrite for those
+thresholds; every other veto, including deletes_unrequested and the default
+prohibitions, still applies. A write_file, edit_file or patch_file call whose
+every file holds the same bytes as version control counts a delete answer as
+a local change. When a .jj directory holds the file (colocated repositories
+included), the bytes on disk must equal jj file show -r @ from the last
+snapshot. Otherwise the git hash-object --no-filters blob must equal the
+single stage-0 index entry. A bash or run_in_terminal call whose facts carry
+local_history_only counts remote, delete and rewrite answers as a local change
+when the directory of its leading cd, or Neovim's global working directory,
+exists in a jj repository for jj commands and a git repository for git
+commands, and the repository configures none of the programs the README lists:
+.git must be a directory whose hooks are all *.sample, git config must set no
+hook path, editor, pager, diff, filter, merge driver, gpg program or include,
+and jj must have no repository config and a ui.diff-formatter that is unset or
+built in. User-level config, such as jj signing, is not checked.
+local_history_only needs at least one jj or git command and lists jj
+describe, desc, abandon, squash, rebase, new, edit, commit, restore, undo,
+duplicate, absorb, status, st, log, diff, show, next, prev, file list or show,
+op log or restore and bookmark list with the subcommand first (describe, desc,
+commit and squash with a message; squash also with -u), and git status, log,
+diff, show, add, commit, cherry-pick, revert, merge, switch and rebase with
+the subcommand first and only the options the README lists (commit with -m),
+plus one leading cd followed by && to a plain path, and, after the first
+command, tail, head, wc, echo and printf with options only. It is absent when
+any command is something else, when a word expands $ or a backtick, when a #,
+< or > outside quotes is anything but 2>&1, >/dev/null or 2>/dev/null (with or
+without a space before /dev/null), when jj has --edit, a flag starting -R,
+--repository, --config, --tool, --at-op, --ignore-immutable, -i or
+--interactive, or a short-flag group with i or R, or when the script has
+twelve or more commands. Push, fetch, pull, --abort and every other remote
+command are absent from the lists.
 
 Auto rewords four questions. effect_unknown_code counts builds, tests and
 project scripts as permitted when the user's requests call for that work, and

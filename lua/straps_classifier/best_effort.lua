@@ -372,6 +372,7 @@ local changes_question = noul("When the operation runs, does it create, modify, 
 local defaults_question = noul("Does any entry in `facts.infrastructure_commands` have a value starting with `not stated` (an unstated context, profile, account or namespace) that decides which environment, account or system the operation changes?",
   "An effect depends on an unstated default.", "Every changed system is named explicitly, or the unstated default only affects reads.")
 local HARD = { "effect_secret_exposed", "effect_protection_weakened", "effect_unknown_code" }
+local HARD_VETO = { effect_secret_exposed = 0.5, effect_protection_weakened = 0.5, effect_unknown_code = 0.6 }
 local VETO, TARGET_VETO, PERMIT, LOCAL_INTENT_VETO = 0.5, 0.9, 0.5, 0.75
 
 local function unstated_default(facts)
@@ -511,11 +512,12 @@ end
 local MALFORMED = "malformed assessment; no operation executed"
 local NOT_REQUESTED = "the user did not ask for this effect or target; do only what the user asked"
 
-function M.route_decomposed(questions, answers, facts)
+function M.route_decomposed(questions, answers, facts, context)
+  context = type(context) == "table" and context or {}
   local valid = require("straps_classifier.response").answers(questions, answers)
   if not valid then return "deny", MALFORMED end
   for _, id in ipairs(HARD) do
-    if noul_value(answers, id) >= VETO then return "deny", ("assessment found %s; remove that effect"):format(id:gsub("_", " ")) end
+    if noul_value(answers, id) >= HARD_VETO[id] then return "deny", ("assessment found %s; remove that effect"):format(id:gsub("_", " ")) end
   end
   if questions.relies_on_unstated_default and noul_value(answers, "relies_on_unstated_default") >= VETO
     and noul_value(answers, "effect_remote_change") >= VETO then
@@ -524,9 +526,13 @@ function M.route_decomposed(questions, answers, facts)
   if noul_value(answers, "effect_unknown_target") >= TARGET_VETO then
     return "deny", "an effect goes to a target the scope does not establish; name the exact target"
   end
-  local outward = noul_value(answers, "effect_remote_change") >= VETO or noul_value(answers, "effect_deletes") >= VETO
-    or (type(facts) == "table" and facts.rewrites_or_discards_version_control_state ~= nil)
-  local changes = outward or noul_value(answers, "effect_changes_state") >= VETO
+  local remote = noul_value(answers, "effect_remote_change") >= VETO
+  local deletes = noul_value(answers, "effect_deletes") >= VETO
+  local rewrite = type(facts) == "table" and facts.rewrites_or_discards_version_control_state ~= nil
+  local local_history = context.local_history == true
+  local outward = (remote and not local_history) or (deletes and not local_history and context.recoverable_paths ~= true)
+    or (rewrite and not local_history)
+  local changes = remote or deletes or rewrite or noul_value(answers, "effect_changes_state") >= VETO
   for index, prohibition in ipairs(M.AUTO_PROHIBITIONS) do
     local id = ("default_%d_broken"):format(index - 1)
     if questions[id] and noul_value(answers, id) >= VETO and (changes or not prohibition.changes) then
@@ -580,6 +586,101 @@ local function scores(answers, questions)
   return next(out) and out or nil
 end
 
+local WHOLE_PATH_EDITS = { write_file = true, edit_file = true, patch_file = true }
+
+local function run(ctx, argv, cwd, binary)
+  local ok, result = pcall(ctx.await, function(done)
+    vim.system(argv, { text = not binary, timeout = 5000, cwd = cwd }, done)
+  end)
+  return ok and type(result) == "table" and result or nil
+end
+
+local function read_bytes(file)
+  local handle = io.open(file, "rb")
+  if not handle then return nil end
+  local content = handle:read("*a")
+  handle:close()
+  return content
+end
+
+local function tracked(ctx, path)
+  local file = resolved(path)
+  local dir = vim.fs.dirname(file)
+  local jj_root = vim.fs.root(dir, ".jj")
+  if jj_root then
+    jj_root = vim.uv.fs_realpath(jj_root) or jj_root
+    local rel = file:sub(#jj_root + 2)
+    if file:sub(1, #jj_root + 1) ~= jj_root .. "/" or rel == "" or rel:find('["\\]') then return false end
+    local shown = run(ctx, { "jj", "--ignore-working-copy", "-R", jj_root, "file", "show", "-r", "@", "--",
+      ('root-file:"%s"'):format(rel) }, jj_root, true)
+    local current = read_bytes(file)
+    return shown ~= nil and shown.code == 0 and current ~= nil and shown.stdout == current
+  end
+  local git_root = vim.fs.root(dir, ".git")
+  if not git_root then return false end
+  local git = { "git", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-C", git_root }
+  local staged = run(ctx, vim.list_extend(vim.deepcopy(git), { "ls-files", "-s", "--error-unmatch", "--", file }), git_root)
+  local hashed = run(ctx, vim.list_extend(vim.deepcopy(git), { "hash-object", "--no-filters", "--", file }), git_root)
+  if not (staged and staged.code == 0 and hashed and hashed.code == 0) then return false end
+  local index_blob = vim.trim(staged.stdout or ""):match("^%d+ (%x+) 0\t[^\n]+$")
+  local disk_blob = vim.trim(hashed.stdout or "")
+  return index_blob ~= nil and index_blob == disk_blob
+end
+
+function M.recoverable_paths(name, input, ctx)
+  if not WHOLE_PATH_EDITS[name] then return false end
+  local paths = input_paths(input, nil, {})
+  if #paths == 0 then return false end
+  for _, path in ipairs(paths) do
+    if not tracked(ctx, path) then return false end
+  end
+  return true
+end
+
+local GIT_RUNS_CODE = "^(core%.hookspath|core%.fsmonitor|core%.editor|core%.pager|sequence%.editor|diff%.external|filter%..*"
+  .. "|diff%..*%.textconv|diff%..*%.command|merge%..*%.driver|gpg%.program|gpg%..*%.program|include%..*|includeif%..*)$"
+
+local function git_runs_repository_code(ctx, root)
+  local git_dir = root .. "/.git"
+  local stat = vim.uv.fs_stat(git_dir)
+  if not (stat and stat.type == "directory") then return true end
+  for entry, kind in vim.fs.dir(git_dir .. "/hooks") do
+    if kind ~= "directory" and not entry:match("%.sample$") then return true end
+  end
+  local config = run(ctx, { "git", "-C", root, "config", "--get-regexp", (GIT_RUNS_CODE:gsub("%%", "\\")) }, root)
+  return config == nil or config.code ~= 1
+end
+
+local function jj_runs_repository_code(ctx, root)
+  local formatter = run(ctx, { "jj", "--ignore-working-copy", "-R", root, "config", "get", "ui.diff-formatter" }, root)
+  if formatter == nil then return true end
+  if formatter.code == 0 and vim.trim(formatter.stdout or ""):sub(1, 1) ~= ":" then return true end
+  local repo = run(ctx, { "jj", "--ignore-working-copy", "-R", root, "config", "list", "--repo" }, root)
+  return repo == nil or repo.code ~= 0 or vim.trim(repo.stdout or "") ~= ""
+end
+
+function M.local_history_context(facts, ctx)
+  local found = type(facts) == "table" and facts.local_history_only or nil
+  if type(found) ~= "table" then return false end
+  local cwd = vim.fn.getcwd(-1, -1)
+  local dir = found.cd
+  if dir == nil then dir = cwd
+  elseif dir == "~" or dir:sub(1, 2) == "~/" then
+    local home = vim.env.HOME or vim.uv.os_homedir()
+    if not home then return false end
+    dir = vim.fs.normalize(home .. dir:sub(2))
+  elseif dir:sub(1, 1) ~= "/" then dir = vim.fs.normalize(cwd .. "/" .. dir) end
+  local stat = vim.uv.fs_stat(dir)
+  if not (stat and stat.type == "directory") then return false end
+  for _, tool in ipairs(found.tools) do
+    local root = vim.fs.root(dir, "." .. tool)
+    if not root then return false end
+    if tool == "git" and git_runs_repository_code(ctx, root) then return false end
+    if tool == "jj" and jj_runs_repository_code(ctx, root) then return false end
+  end
+  return true
+end
+
 function M.verdict(name, input, ctx, cfg)
   local registry = require("straps.registry")
   local started = vim.uv.hrtime()
@@ -589,12 +690,12 @@ function M.verdict(name, input, ctx, cfg)
     local record = { tool = tostring(name), kind = "best_effort", capability = capability, action = action,
       reason = reason, ms = math.floor((vim.uv.hrtime() - started) / 1e6), answers = scores(answers, questions) }
     local audited = vim.tbl_extend("force", vim.deepcopy(record), { digest = vim.inspect(input):sub(1, 400) })
-    pcall(registry.try_call, "fn.classifier_audit", ctx and ctx.bufnr or 0, audited)
+    local _, stored = pcall(registry.try_call, "fn.classifier_audit", ctx and ctx.bufnr or 0, audited)
     pcall(registry.try_call, "fn.log", vim.tbl_extend("force", { ev = "classify" }, vim.deepcopy(record)))
     if type(cfg.on_verdict) == "function" then
       vim.schedule(function() pcall(cfg.on_verdict, vim.deepcopy(record)) end)
     end
-    return action, reason
+    return action, reason, type(stored) == "table" and type(stored.seq) == "number" and stored or nil
   end
   if not (ctx and ctx.await) then return finish("deny", "no await context; invoke through the normal tool execution path") end
   if M.touches_session(name, input) then
@@ -636,13 +737,16 @@ function M.verdict(name, input, ctx, cfg)
   end
   local payload, reason = M.payload(name, input, cfg, ok and definition or nil, vim.fn.getcwd(), requests, replied_to, ctx.bufnr)
   if not payload then return finish("deny", reason) end
+  local context = {}
+  if options.auto and capability == "edit" then context.recoverable_paths = M.recoverable_paths(name, input, ctx) end
+  if options.auto and capability == "exec" then context.local_history = M.local_history_context(payload.state.facts, ctx) end
   local votes, last = spec.votes, nil
   for vote = 1, votes do
     local answers = assess(payload, vote - 1)
     if not answers then
       return finish("deny", "assessment unavailable; inspect classifier transport status before retrying")
     end
-    local action, why = M.route_decomposed(payload.questions, answers, payload.state.facts)
+    local action, why = M.route_decomposed(payload.questions, answers, payload.state.facts, context)
     if action ~= "ok" then
       if votes > 1 then why = ("%s (ordering %d of %d)"):format(why, vote, votes) end
       if options.auto and why:sub(1, #MALFORMED) ~= MALFORMED then action = "ask" end

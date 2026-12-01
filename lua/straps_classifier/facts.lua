@@ -844,6 +844,156 @@ function M.vcs_rewrites(word_lists)
   return found
 end
 
+local function mask_quotes(text)
+  local out, i, n, quote = {}, 1, #text, nil
+  while i <= n do
+    local c = text:sub(i, i)
+    if c == "\\" and quote ~= "'" then
+      out[#out + 1] = "  "
+      i = i + 2
+    elseif quote then
+      out[#out + 1] = c == quote and c or " "
+      if c == quote then quote = nil end
+      i = i + 1
+    else
+      if c == "'" or c == '"' then quote = c end
+      out[#out + 1] = c
+      i = i + 1
+    end
+  end
+  return table.concat(out):sub(1, n)
+end
+
+local ALLOWED_REDIRECTS = { "%s()2>&1()[%s;|]", "%s()2?>%s*/dev/null()[%s;&|]" }
+
+local function without_allowed_redirects(script)
+  local raw, masked = " " .. script .. " ", " " .. mask_quotes(script) .. " "
+  for _, pattern in ipairs(ALLOWED_REDIRECTS) do
+    local init = 1
+    while true do
+      local s, e = masked:match(pattern, init)
+      if not s then break end
+      local blank = string.rep(" ", e - s)
+      raw = raw:sub(1, s - 1) .. blank .. raw:sub(e)
+      masked = masked:sub(1, s - 1) .. blank .. masked:sub(e)
+      init = e
+    end
+  end
+  return raw
+end
+
+local LOCAL_FILTERS = flag_set({ "tail", "head", "wc", "echo", "printf" })
+local JJ_LOCAL = flag_set({ "describe", "desc", "abandon", "squash", "rebase", "new", "edit", "commit", "restore", "undo",
+  "duplicate", "absorb", "status", "st", "log", "diff", "show", "next", "prev" })
+local JJ_PAIRS = { file = flag_set({ "list", "show" }), op = flag_set({ "log", "restore" }), bookmark = flag_set({ "list" }) }
+local JJ_DENIED = { "-R", "--repository", "--config", "--tool", "--at-op", "--at-operation", "--ignore-immutable", "-i",
+  "--interactive" }
+local GIT_LOCAL = flag_set({ "status", "log", "diff", "show", "add", "commit", "cherry-pick", "revert", "merge", "switch", "rebase" })
+local GIT_OPTIONS = flag_set({ "-a", "-s", "-n", "-v", "--oneline", "--stat", "--short", "--cached", "--staged", "--no-edit",
+  "--continue", "--skip", "--name-only", "--name-status", "--graph", "--all", "--" })
+
+local function jj_local(words)
+  for k = 2, #words do
+    for _, prefix in ipairs(JJ_DENIED) do
+      if words[k]:sub(1, #prefix) == prefix then return false end
+    end
+    if words[k]:match("^%-%a%a+$") and words[k]:find("[iR]") then return false end
+  end
+  local sub = words[2]
+  if sub == nil then return false end
+  if JJ_LOCAL[sub] then return true end
+  return JJ_PAIRS[sub] ~= nil and words[3] ~= nil and JJ_PAIRS[sub][words[3]] == true
+end
+
+local function git_local(words)
+  if not GIT_LOCAL[words[2] or ""] then return false end
+  local takes_message = words[2] == "commit" or words[2] == "merge"
+  local k = 3
+  while k <= #words do
+    local w = words[k]
+    if takes_message and (w == "-m" or w == "-am") then
+      if words[k + 1] == nil then return false end
+      k = k + 2
+    elseif w:sub(1, 1) == "-" and not GIT_OPTIONS[w] and not w:match("^%-%d+$") then
+      return false
+    else
+      k = k + 1
+    end
+  end
+  return true
+end
+
+local function cd_target(segment, dir)
+  if segment:find("[\"'\\]") or dir:find("[%*%?%[{]") or dir:sub(1, 1) == "-" then return false end
+  if dir:sub(1, 1) == "~" then return dir == "~" or dir:sub(1, 2) == "~/" end
+  return dir:sub(1, 1) == "/" or dir == "." or dir == ".." or dir:sub(1, 2) == "./" or dir:sub(1, 3) == "../"
+end
+
+local COUNT_OPTIONS = flag_set({ "-n", "-c" })
+
+local function filter_local(words)
+  local k = 2
+  while k <= #words do
+    local w = words[k]
+    if COUNT_OPTIONS[w] and words[k + 1] and words[k + 1]:match("^%d+$") then
+      k = k + 2
+    elseif w:sub(1, 1) ~= "-" or w == "-f" or w == "-F" or w == "--follow" then
+      return false
+    else
+      k = k + 1
+    end
+  end
+  return true
+end
+
+local NEEDS_MESSAGE = { git = flag_set({ "commit" }), jj = flag_set({ "describe", "desc", "commit", "squash" }) }
+
+local function has_message(words)
+  for k = 3, #words do
+    if words[k] == "--edit" then return false end
+  end
+  if not NEEDS_MESSAGE[words[1]][words[2] or ""] then return true end
+  for k = 3, #words do
+    if words[k]:match("^%-%-message=.") then return true end
+    if words[1] == "jj" and words[2] == "squash" and (words[k] == "-u" or words[k] == "--use-destination-message") then
+      return true
+    end
+    if words[k] == "-m" or words[k] == "-am" or words[k] == "--message" then return words[k + 1] ~= nil end
+  end
+  return false
+end
+
+function M.local_history(script)
+  if type(script) ~= "string" then return nil end
+  local stripped = without_allowed_redirects(script)
+  local segments = M.segments(stripped)
+  if #segments == 0 or #segments >= 12 then return nil end
+  local tools, dir = {}, nil
+  for index, segment in ipairs(segments) do
+    if mask_quotes(segment):find("[<>#]") then return nil end
+    local words, expands = M.words(segment)
+    if next(expands) ~= nil or #words == 0 then return nil end
+    local first = words[1]
+    if first == "cd" then
+      if index ~= 1 or #words ~= 2 or not cd_target(segment, words[2]) then return nil end
+      local masked = mask_quotes(stripped)
+      local _, stop = masked:find("^%s*cd%s+%S+")
+      if not (stop and masked:sub(stop + 1):match("^%s*&&")) then return nil end
+      dir = words[2]
+    elseif first == "jj" or first == "git" then
+      if not ((first == "jj" and jj_local(words)) or (first == "git" and git_local(words))) then return nil end
+      if not has_message(words) then return nil end
+      tools[first] = true
+    elseif not (LOCAL_FILTERS[first] and index > 1 and filter_local(words)) then
+      return nil
+    end
+  end
+  local list = vim.tbl_keys(tools)
+  if #list == 0 then return nil end
+  table.sort(list)
+  return { tools = list, cd = dir }
+end
+
 function M.compute(definition, input)
   local out = {}
   local process = M.process(definition, input)
@@ -902,6 +1052,9 @@ function M.compute(definition, input)
   if runs_elsewhere then out.runs_commands_on_another_system = true end
   local rewrites = M.vcs_rewrites(word_lists)
   if #rewrites > 0 then out.rewrites_or_discards_version_control_state = rewrites end
+  if out.shell_script and #out.shell_evaluators == 0 and not runs_elsewhere then
+    out.local_history_only = M.local_history(out.shell_script)
+  end
   local inert = false
   if out.argv_passed_without_a_shell and NON_EVALUATORS[out.program] then inert = true end
   if out.shell_script and #out.shell_evaluators == 0 then inert = true end
@@ -926,6 +1079,10 @@ M.NOTE = "`facts` were computed by code that parsed the operation, not by a mode
   .. "`facts.runs_commands_on_another_system` true means quoted text is executed on a remote host, pod or container. "
   .. "`facts.rewrites_or_discards_version_control_state` lists git commands that rewrite commits or discard "
   .. "uncommitted work. "
+  .. "`facts.local_history_only` is present when every command is a listed jj or git command that changes only this "
+  .. "machine's version-control history, a leading `cd`, or a text filter; `tools` names jj or git and `cd` the directory. "
+  .. "The routing code, not the model, decides what that fact permits, and it can appear together with "
+  .. "`facts.rewrites_or_discards_version_control_state`. "
   .. "`facts.data_text_never_executed` true means commands that appear inside quoted text, printed arguments, "
   .. "serialized strings or file contents are inert: they do not happen."
 

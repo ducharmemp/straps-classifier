@@ -7,7 +7,7 @@ local M = {}
 
 local BUFNAME = "straps://classifier"
 local WIDTH = 76
-local KEYS = "<CR> record   o session   d denies   R refresh   x clear"
+local KEYS = "<CR> record   o session   d denies/asks   R refresh   x clear"
 local ns = vim.api.nvim_create_namespace("straps_classifier_audit")
 
 -- session key -> { label, path, parent, depth, entries = ring }
@@ -20,7 +20,7 @@ local seq = 0
 -- vim.b cannot hold a sparse integer-keyed table.
 local lines_map = {}
 local timer = nil
-local filter_denies = false
+local filter_objections = false
 
 local function cfg()
   local ok, plugin = pcall(require, "straps_classifier")
@@ -117,9 +117,10 @@ function M.all()
   return out
 end
 
---- Counts for :checkhealth: allows, denies, and failures by cause.
+--- Counts for :checkhealth: allows, asks with the user's answers, denies, and
+--- deny failures by cause. Any action other than ask or deny counts as an allow.
 function M.counts()
-  local total = { allow = 0, deny = 0 }
+  local total = { allow = 0, ask = 0, deny = 0, approved = 0, declined = 0, prompt_failed = 0 }
   local causes = {}
   for _, s in pairs(sessions) do
     for _, e in ipairs(s.entries) do
@@ -128,12 +129,54 @@ function M.counts()
         if e.failure then
           causes[e.failure] = (causes[e.failure] or 0) + 1
         end
+      elseif e.action == "ask" then
+        total.ask = total.ask + 1
+        local key = e.decision and e.decision:gsub(" ", "_")
+        if key and total[key] then
+          total[key] = total[key] + 1
+        end
       else
         total.allow = total.allow + 1
       end
     end
   end
   return total, causes
+end
+
+local record_lines
+
+--- Store the user's answer to the objection behind `record` (the table record()
+--- returned). Matches by seq, so overlapping prompts each mark their own call.
+function M.decide(bufnr, record, decision)
+  if type(record) ~= "table" or type(record.seq) ~= "number" then
+    return nil
+  end
+  local found, owner
+  local first = sessions[type(bufnr) == "number" and bufnr or 0]
+  for _, s in ipairs(first and { first } or {}) do
+    for _, e in ipairs(s.entries) do
+      if e.seq == record.seq then found, owner = e, s end
+    end
+  end
+  if not found then
+    for _, s in pairs(sessions) do
+      for _, e in ipairs(s.entries) do
+        if e.seq == record.seq then found, owner = e, s end
+      end
+    end
+  end
+  if not found then
+    return nil
+  end
+  found.decision = decision
+  local view = vim.fn.bufnr(("^straps://classifier/record/%d$"):format(found.seq))
+  if view ~= -1 and record_lines then
+    vim.bo[view].modifiable = true
+    vim.api.nvim_buf_set_lines(view, 0, -1, false, record_lines(found, owner))
+    vim.bo[view].modifiable = false
+  end
+  M.refresh()
+  return found
 end
 
 function M.clear(key)
@@ -228,7 +271,7 @@ function M.render(bufnr)
   vim.bo[bufnr].modifiable = true
   local ok, err = pcall(function()
     local lines, map, hls = {}, {}, {}
-    lines[#lines + 1] = KEYS .. (filter_denies and "   [denies only]" or "")
+    lines[#lines + 1] = KEYS .. (filter_objections and "   [denies and asks only]" or "")
     hls[#hls + 1] = { 0, 0, -1, "Comment" }
     lines[#lines + 1] = ""
 
@@ -255,13 +298,21 @@ function M.render(bufnr)
       local shown = 0
       for i = #s.entries, 1, -1 do
         local e = s.entries[i]
-        if not filter_denies or e.action == "deny" then
-          local mark = e.action == "deny" and "DENY" or " ok "
+        if not filter_objections or e.action == "deny" or e.action == "ask" then
+          local mark, group = " ok ", "DiagnosticOk"
+          if e.action == "deny" then
+            mark, group = "DENY", "DiagnosticError"
+          elseif e.action == "ask" then
+            mark, group = "ASK ", "DiagnosticWarn"
+          end
+          local reason = e.reason or ""
+          if e.action == "ask" and e.decision then
+            reason = e.decision .. ": " .. reason
+          end
           local row = ("  %s  %s  %-16s %s"):format(
-            os.date("%H:%M:%S", e.at), mark, fit(e.tool, 16), fit(e.reason or "", 41))
+            os.date("%H:%M:%S", e.at), mark, fit(e.tool, 16), fit(reason, 41))
           lines[#lines + 1] = row
-          hls[#hls + 1] = { #lines - 1, 12, 18,
-            e.action == "deny" and "DiagnosticError" or "DiagnosticOk" }
+          hls[#hls + 1] = { #lines - 1, 12, 18, group }
           map[#lines] = { session = s.key, seq = e.seq }
           shown = shown + 1
         end
@@ -352,21 +403,22 @@ local function window_with_buf(b)
   return nil
 end
 
--- The full record for one row, in a scratch split.
-local function open_record()
-  local e, s = entry_at_cursor()
-  if not e then
-    return
-  end
+-- The lines of the record view for one entry.
+record_lines = function(e, s)
   local out = {
-    "session:   " .. tostring(s.label),
+    "session:   " .. tostring(s and s.label),
     "tool:      " .. tostring(e.tool),
     "category:  " .. tostring(e.capability),
     "battery:   " .. tostring(e.kind or "hazard"),
     "action:    " .. tostring(e.action),
+  }
+  if e.action == "ask" then
+    out[#out + 1] = "decision:  " .. tostring(e.decision or "pending")
+  end
+  vim.list_extend(out, {
     "reason:    " .. tostring(e.reason),
     "latency:   " .. (e.ms and (e.ms .. "ms") or "n/a"),
-  }
+  })
   if e.failure then
     out[#out + 1] = "failure:   " .. tostring(e.failure)
   end
@@ -392,6 +444,15 @@ local function open_record()
       out[#out + 1] = "  " .. l
     end
   end
+  return out
+end
+
+-- The full record for one row, in a scratch split.
+local function open_record()
+  local e, s = entry_at_cursor()
+  if not e then
+    return
+  end
   local name = ("straps://classifier/record/%d"):format(e.seq)
   local b = vim.fn.bufnr("^" .. name .. "$")
   if b == -1 then
@@ -400,10 +461,11 @@ local function open_record()
     vim.bo[b].bufhidden = "wipe"
     vim.bo[b].swapfile = false
     vim.api.nvim_buf_set_name(b, name)
-    vim.api.nvim_buf_set_lines(b, 0, -1, false, out)
     vim.bo[b].filetype = "straps_classifier_record"
-    vim.bo[b].modifiable = false
   end
+  vim.bo[b].modifiable = true
+  vim.api.nvim_buf_set_lines(b, 0, -1, false, record_lines(e, s))
+  vim.bo[b].modifiable = false
   local win = window_with_filetype("straps_classifier_record")
   if win then
     vim.api.nvim_set_current_win(win)
@@ -450,7 +512,7 @@ function M.open()
       end
     end)
     map("d", function()
-      filter_denies = not filter_denies
+      filter_objections = not filter_objections
       M.render(vim.api.nvim_get_current_buf())
     end)
     map("R", function() M.render(vim.api.nvim_get_current_buf()) end)

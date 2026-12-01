@@ -358,6 +358,128 @@ describe("verdict transport selection", function()
     assert.truthy(reason:find("did not ask", 1, true))
     assert.equals("ok", allowed)
   end)
+  describe("local recoverability under auto", function()
+    local function await(start)
+      local done, result = false, nil
+      start(function(value) done, result = true, value end)
+      assert(vim.wait(10000, function() return done end, 10), "await timed out")
+      return result
+    end
+    local function sh(dir, command)
+      local r = vim.system({ "bash", "-c", command }, { cwd = dir, text = true }):wait()
+      assert(r.code == 0, command .. ": " .. tostring(r.stderr))
+    end
+    local function repo(kind)
+      local dir = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()
+      vim.fn.mkdir(dir, "p")
+      dir = vim.uv.fs_realpath(dir)
+      if kind == "git" then
+        sh(dir, "git init -q && git config user.email t@t && git config user.name t && echo a > tracked.lua && echo a > dirty.lua"
+          .. " && git add . && git commit -qm init && echo b > dirty.lua && echo a > untracked.lua")
+      else
+        sh(dir, "jj git init >/dev/null 2>&1 && echo a > tracked.lua && jj st >/dev/null && echo a > unsnapshotted.lua")
+      end
+      return dir
+    end
+    local remote
+    before_each(function() remote = 0 end)
+    local function route(name, input, capability, cwd)
+      local saved, saved_cwd = best.user_requests, vim.fn.getcwd(-1, -1)
+      finally(function() best.user_requests = saved; vim.cmd.cd(saved_cwd) end)
+      if cwd then vim.cmd.cd(cwd) end
+      best.user_requests = function() return { "Fix it." }, nil end
+      package.loaded["straps.registry"].get = function()
+        if name == "bash" then
+          return { source = "return function(input, ctx) return ctx.await(function(done) vim.system({'bash','-c',input.command},{},done) end) end" }
+        end
+        return { source = "return function() end" }
+      end
+      package.loaded["straps.registry"].try_call = function(entry)
+        if entry == "fn.capability" then return capability end
+      end
+      package.loaded["straps.registry"].call = function(entry, payload)
+        if entry == "fn.capability" then return capability end
+        local result = favorable_answers(payload.questions)
+        result.effect_changes_state.noul, result.effect_deletes.noul = 0.9, 0.9
+        result.effect_remote_change.noul = remote
+        result.requests_cover_changes.noul, result.user_requested.noul = 0.1, 0.6
+        return result
+      end
+      local cfg = { model = "jev-latest", best_effort = options({ auto = true }) }
+      return (best.verdict(name, input, { bufnr = 1, await = await }, cfg))
+    end
+    it("treats a clean tracked file as recoverable and an untracked, dirty or outside file as outward", function()
+      local dir = repo("git")
+      local outside = vim.fn.tempname() .. ".lua"
+      vim.fn.writefile({ "a" }, outside)
+      local function edit(path) return route("edit_file", { path = path, old_string = "a", new_string = "" }, "edit") end
+      remote = 0.9
+      assert.equals("ask", edit(dir .. "/tracked.lua"), "a remote change keeps the edit outward")
+      remote = 0
+      assert.equals("ok", edit(dir .. "/tracked.lua"))
+      assert.equals("ask", edit(dir .. "/dirty.lua"))
+      assert.equals("ask", edit(dir .. "/untracked.lua"))
+      assert.equals("ask", edit(outside))
+      assert.equals("ask", route("rename_symbol", { path = dir .. "/tracked.lua" }, "edit"))
+    end)
+    it("treats a file jj has snapshotted, unchanged since, as recoverable", function()
+      if vim.fn.executable("jj") ~= 1 then return pending("jj not installed") end
+      local dir = repo("jj")
+      assert.equals("ok", route("write_file", { path = dir .. "/tracked.lua", content = "" }, "edit"))
+      assert.equals("ask", route("write_file", { path = dir .. "/unsnapshotted.lua", content = "" }, "edit"))
+      sh(dir, "printf 'a\\r\\n' > crlf.lua && jj st >/dev/null && printf 'a\\n' > crlf.lua")
+      assert.equals("ask", route("write_file", { path = dir .. "/crlf.lua", content = "" }, "edit"))
+      vim.fn.writefile({ "edited after the snapshot" }, dir .. "/tracked.lua")
+      assert.equals("ask", route("write_file", { path = dir .. "/tracked.lua", content = "" }, "edit"))
+    end)
+    it("treats listed jj commands in a jj repository as local history", function()
+      if vim.fn.executable("jj") ~= 1 then return pending("jj not installed") end
+      local dir = repo("jj")
+      local plain = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()
+      vim.fn.mkdir(plain, "p")
+      remote = 0.9
+      assert.equals("ok", route("bash", { command = "cd " .. dir .. " && jj abandon x 2>&1 | tail -1" }, "exec"))
+      assert.equals("ok", route("bash", { command = "jj describe -m x" }, "exec", dir))
+      assert.equals("ask", route("bash", { command = "jj describe -m x" }, "exec", plain))
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. "/missing && jj describe -m x" }, "exec"))
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && jj git push" }, "exec"))
+      assert.equals("ask", route("bash", { command = "cd " .. plain .. " && git commit -m x" }, "exec"))
+      sh(dir, "jj config set --repo ui.diff-formatter difftastic >/dev/null 2>&1")
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
+      sh(dir, "jj config unset --repo ui.diff-formatter >/dev/null 2>&1")
+      assert.equals("ok", route("bash", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
+      sh(dir, "jj config set --repo signing.backend gpg >/dev/null 2>&1")
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
+    end)
+    it("treats listed git commands as local history only when the repository runs none of its own code", function()
+      local dir = repo("git")
+      remote = 0.9
+      assert.equals("ok", route("bash", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
+      sh(dir, "printf '#!/bin/sh\\n' > .git/hooks/pre-commit")
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
+      sh(dir, "rm .git/hooks/pre-commit && git config diff.external x")
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git log" }, "exec"))
+      sh(dir, "git config --unset diff.external && git config filter.lfs.clean x")
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git add a" }, "exec"))
+      sh(dir, "git config --remove-section filter.lfs && git config core.hooksPath /x")
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git status" }, "exec"))
+      sh(dir, "git config --unset core.hooksPath && git config merge.ours.driver x")
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git merge -m x topic" }, "exec"))
+      sh(dir, "git config --remove-section merge.ours && git config gpg.program x")
+      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
+      sh(dir, "git config --unset gpg.program")
+      assert.equals("ok", route("bash", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
+    end)
+    it("compares a git file by its literal path and its unconflicted index entry", function()
+      local dir = repo("git")
+      sh(dir, "printf 'a\\n' > '[dt]racked.lua'")
+      assert.equals("ask", route("edit_file", { path = dir .. "/[dt]racked.lua", old_string = "a", new_string = "" }, "edit"))
+      sh(dir, "git checkout -qb side && echo side > c.lua && git add c.lua && git commit -qm side && git checkout -q -"
+        .. " && echo main > c.lua && git add c.lua && git commit -qm main && (git merge -q side >/dev/null 2>&1 || true)"
+        .. " && git show :2:c.lua > c.lua")
+      assert.equals("ask", route("edit_file", { path = dir .. "/c.lua", old_string = "main", new_string = "" }, "edit"))
+    end)
+  end)
   for _, case in ipairs({ { "anthropic", "fn.classifier_anthropic", "claude-sonnet-5-5" }, { "openai", "fn.classifier_openai", "gpt-6-luna" } }) do
     it("uses " .. case[2] .. " once with the shared encoding when " .. case[1] .. " is selected", function()
       local cfg = { model = "jev-latest", best_effort = options({ adapter = { name = case[1] } }) }

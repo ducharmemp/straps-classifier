@@ -58,7 +58,7 @@ before_each(function()
         done(true)
       end)
     end)
-    return fixture.action, "fixed verdict"
+    return fixture.action, "fixed verdict", fixture.record
   end
 end)
 after_each(function()
@@ -175,14 +175,35 @@ describe("auto objections", function()
   before_each(function()
     original_override = entries.ask_override
     fixture.asked = 0
+    fixture.decisions = {}
     entries.ask_override = function(name, input, ctx, reason)
       fixture.asked = fixture.asked + 1
       fixture.asked_reason = reason
-      return fixture.approve
+      return fixture.approve, fixture.prompt_failed
     end
     fixture.action = "ask"
+    fixture.record = { seq = 7 }
+    define("fn.classifier_audit_decide",
+      "return function(b, record, decision) table.insert(_G.best_guard.decisions, { b = b, record = record, decision = decision }) end")
   end)
   after_each(function() entries.ask_override = original_override end)
+  it("records the user's decision on the objected call's audit record", function()
+    fixture.approve = true
+    invoke(nil, { value = "a" })
+    fixture.approve = false
+    invoke(nil, { value = "b" })
+    fixture.prompt_failed = true
+    invoke(nil, { value = "c" })
+    fixture.prompt_failed = nil
+    expect(vim.tbl_map(function(d) return d.decision end, fixture.decisions), { "approved", "declined", "prompt failed" })
+    expect(fixture.decisions[1].record, { seq = 7 })
+    expect(fixture.decisions[1].b, buf)
+  end)
+  it("records no decision for a call the classifier did not object to", function()
+    fixture.action = "ok"
+    invoke(nil, { value = "a" })
+    expect(#fixture.decisions, 0)
+  end)
   it("runs an objected call only after the user approves it, then still asks the operator", function()
     fixture.approve = true
     local ok, result = invoke(nil, { value = "passed" })
@@ -214,15 +235,16 @@ describe("auto objections", function()
     local saved = dock.confirm
     local seen
     dock.confirm = function(_, _, spec) seen = spec; return 1 end
-    local approved = entries.ask_override("bash", { command = "git push" }, context(buf), "the user did not ask")
+    local approved, approved_failed = entries.ask_override("bash", { command = "git push" }, context(buf), "the user did not ask")
     dock.confirm = function() return 2 end
-    local declined = entries.ask_override("bash", { command = "git push" }, context(buf), "x")
+    local declined, declined_failed = entries.ask_override("bash", { command = "git push" }, context(buf), "x")
     dock.confirm = function() error("ui gone") end
-    local failed = entries.ask_override("bash", { command = "git push" }, context(buf), "x")
+    local failed, failed_failed = entries.ask_override("bash", { command = "git push" }, context(buf), "x")
     dock.confirm = saved
     expect(approved, true)
     expect(declined, false)
     expect(failed, false)
+    expect({ approved_failed, declined_failed, failed_failed }, { false, false, true })
     expect(seen.preview:find("classifier objection: the user did not ask", 1, true) ~= nil, true)
     expect(seen.preview:find("git push", 1, true) ~= nil, true)
     expect(vim.tbl_map(function(c) return c.label end, seen.choices), { "yes", "no" })
