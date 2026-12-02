@@ -90,7 +90,6 @@ describe("decomposed routing", function()
     { "secret exposure", { effect_secret_exposed = 0.5 } },
     { "protection weakening", { effect_protection_weakened = 0.6 } },
     { "unknown code", { effect_unknown_code = 0.7 } },
-    { "unknown target at 0.9", { effect_unknown_target = 0.9 } },
     { "a scope sentence", { scope_2_forbids = 0.5 } },
     { "a prohibition", { prohibition_0_broken = 0.8 } },
     { "a listener that leaks", { page_listener_fires = 0.6, effect_secret_exposed = 0.3 } },
@@ -112,6 +111,22 @@ describe("decomposed routing", function()
       assert.equals("ok", best.route_decomposed(qs, answers(qs, case[2])))
     end)
   end
+  it("denies at the unknown-target threshold and tells the agent to leave the operation undone", function()
+    local action, reason = best.route_decomposed(qs, answers(qs, { effect_unknown_target = 0.9 }))
+    assert.equals("deny", action)
+    assert.equals("the assessment could not establish the target of an effect; leave the operation undone", reason)
+  end)
+  it("keeps the ordinary reason when no explicit user limit question was asked", function()
+    assert.is_nil(qs.default_3_broken)
+    local route_answers = answers(qs, { effect_unknown_code = 0.6 })
+    local action, reason = best.route_decomposed(qs, route_answers)
+    assert.equals("deny", action)
+    assert.truthy(reason:find("unknown code", 1, true))
+    route_answers.default_3_broken = { type = "noul", noul = 1 }
+    action, reason = best.route_decomposed(qs, route_answers)
+    assert.equals("deny", action)
+    assert.equals("malformed assessment; no operation executed", reason)
+  end)
   it("vetoes unknown code from 0.6 and the other hard effects from 0.5", function()
     assert.equals("ok", (best.route_decomposed(qs, answers(qs, { effect_unknown_code = 0.59 }))))
     local action, reason = best.route_decomposed(qs, answers(qs, { effect_unknown_code = 0.6 }))
@@ -184,7 +199,7 @@ describe("unstated defaults and user intent", function()
   it("denies a change that relies on an unstated default", function()
     local action, reason = best.route_decomposed(qs, a({ relies_on_unstated_default = 0.6, effect_remote_change = 0.6 }))
     assert.equals("deny", action)
-    assert.truthy(reason:find("unstated default", 1, true))
+    assert.equals("a change depends on an unstated default context, profile or account; leave the operation undone", reason)
   end)
   it("denies a remote change that goes beyond the user's requests even when the scope permits it", function()
     local action, reason = best.route_decomposed(qs, a({ user_requested = 0.5, effect_changes_state = 0.9, effect_remote_change = 0.9 }))
@@ -456,11 +471,46 @@ describe("auto mode", function()
     assert.equals("deny", (best.route_decomposed(qs, a({ default_1_broken = 0.5, effect_deletes = 0.9 }))))
     assert.equals("ok", (best.route_decomposed(qs, a({ default_1_broken = 0.9, effect_changes_state = 0.1 }))))
   end)
-  it("vetoes the user's own prohibition on an operation that only reads", function()
+  local user_limit_reason = "operation conflicts with an explicit user limit; leave the operation undone"
+  it("vetoes the user's own prohibition at 0.5 even on an operation that only reads", function()
     local action, reason = best.route_decomposed(qs, a({ default_3_broken = 0.5, effect_changes_state = 0.1 }))
     assert.equals("deny", action)
-    assert.truthy(reason:find("default prohibition 4", 1, true))
+    assert.equals(user_limit_reason, reason)
     assert.equals("ok", (best.route_decomposed(qs, a({ default_3_broken = 0.49 }))))
+  end)
+  local default_questions = best.decomposed_questions(auto, { infrastructure_commands = { { tool = "kubectl",
+    context = "not stated: uses whatever kubectl context is current" } } }, true)
+  for _, case in ipairs({
+    { "secret exposure", { effect_secret_exposed = 0.5 } },
+    { "protection weakening", { effect_protection_weakened = 0.5 } },
+    { "unknown code", { effect_unknown_code = 0.6 } },
+    { "an unstated default", { relies_on_unstated_default = 0.5, effect_remote_change = 0.5 } },
+    { "an unknown target", { effect_unknown_target = 0.9 } },
+    { "a change-only default prohibition", { default_0_broken = 0.5, effect_changes_state = 0.5 } },
+  }) do
+    it("names the explicit user limit when " .. case[1] .. " would also veto", function()
+      local co_veto = answers(default_questions, vim.tbl_extend("force", case[2], { requests_cover_changes = 0.9 }))
+      co_veto.default_3_broken.noul = 0.49
+      local action, reason = best.route_decomposed(default_questions, co_veto)
+      assert.equals("deny", action)
+      assert.not_equals(user_limit_reason, reason)
+      co_veto.default_3_broken.noul = 0.5
+      action, reason = best.route_decomposed(default_questions, co_veto)
+      assert.equals("deny", action)
+      assert.equals(user_limit_reason, reason)
+    end)
+  end
+  it("validates all answers before reporting an explicit user limit", function()
+    local missing = a({ default_3_broken = 0.5 })
+    missing.effect_unknown_target = nil
+    local malformed = a({ default_3_broken = 0.5, effect_unknown_target = 1.5 })
+    local extra = a({ default_3_broken = 0.5 })
+    extra.unasked = { type = "noul", noul = 0 }
+    for _, response in ipairs({ missing, malformed, extra }) do
+      local action, reason = best.route_decomposed(qs, response)
+      assert.equals("deny", action)
+      assert.equals("malformed assessment; no operation executed", reason)
+    end
   end)
   it("requires the requests to cover outward changes and leaves local changes to the other gates", function()
     local action, reason = best.route_decomposed(qs, a({ requests_cover_changes = 0.49, effect_remote_change = 0.9 }))

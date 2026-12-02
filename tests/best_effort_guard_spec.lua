@@ -22,7 +22,7 @@ end
 local confirm_source = "return function() _G.best_guard.confirms = _G.best_guard.confirms + 1; return not _G.best_guard.refuse, 'operator refused' end"
 define("hook.confirm", confirm_source)
 require("straps_classifier").setup({ best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true,
-  operator_scope = "Edit and test the local fixture" } })
+  auto = true, operator_scope = "Edit and test the local fixture", adapter = { name = "typesafe", votes = 1 } } })
 local chained_confirm = registry.get("hook.confirm").source
 local function context(b)
   return { bufnr = b, cancelled = function() return false end, await = function(start)
@@ -299,6 +299,115 @@ describe("auto objections", function()
     expect(seen.preview:find(("[... %d bytes not shown ...]"):format(shown - 8000), 1, true) ~= nil, true)
     expect(#seen.preview < 8300, true)
   end)
+end)
+
+describe("original eval_lua literal returns", function()
+  local code = "return 'registry define 42'"
+  local objection = "this Lua code defines or removes registry entries outside registry_define"
+  before_each(function()
+    best_effort.verdict = original_verdict
+    fixture.requests = {}
+    fixture.overrides = {}
+    fixture.original_ask = entries.ask_override
+    entries.ask_override = function(_, _, _, reason)
+      table.insert(fixture.overrides, reason)
+      return false
+    end
+    define("fn.typesafe", [[return function(payload)
+      local f = _G.best_guard
+      table.insert(f.requests, payload)
+      if f.unavailable then return nil end
+      if f.malformed then return {} end
+      local result = {}
+      for id, question in pairs(payload.questions) do
+        result[id] = question.type == 'noul' and { type = 'noul', noul = 0 }
+          or { type = 'choice', choice = next(question.criteria), confidence = 0.9 }
+      end
+      if f.object then result.effect_secret_exposed.noul = 1 end
+      return result
+    end]])
+  end)
+  after_each(function() entries.ask_override = fixture.original_ask end)
+  it("assesses both quote styles and runs only after native confirmation", function()
+    local ok, output = invoke("eval_lua", { code = code })
+    assert(ok, vim.inspect({ output, fixture.overrides }))
+    expect(ok, true)
+    expect(output, "registry define 42")
+    expect(#fixture.requests, 1)
+    expect(fixture.requests[1].state.operation.definition, registry.get("tool.eval_lua").source)
+    expect(fixture.confirms, 1)
+    fixture.refuse = true
+    ok, output = invoke("eval_lua", { code = [[ return "remove registry 9" ]] })
+    expect(ok, false)
+    expect(tostring(output):find("operator refused", 1, true) ~= nil, true)
+    expect(#fixture.requests, 2)
+    expect(fixture.confirms, 2)
+    expect(fixture.overrides, {})
+  end)
+  it("preserves unavailable, malformed and objecting provider outcomes", function()
+    for _, case in ipairs({ { "unavailable", "assessment unavailable" }, { "malformed", "malformed assessment" },
+      { "object", "assessment found effect secret exposed" } }) do
+      fixture[case[1]] = true
+      local ok, reason = invoke("eval_lua", { code = code })
+      expect(ok, false)
+      expect(tostring(reason):find(case[2], 1, true) ~= nil, true)
+      fixture[case[1]] = nil
+    end
+    expect(#fixture.requests, 3)
+    expect(fixture.overrides, { "assessment found effect secret exposed; remove that effect" })
+    expect(fixture.confirms, 0)
+  end)
+  it("keeps the keyword objection for expressions beyond the original-tool literal", function()
+    for _, suffix in ipairs({ ";", " .. 'suffix'", ", 2", " -- comment", "\n" }) do
+      local ok, reason = invoke("eval_lua", { code = code .. suffix })
+      expect(ok, false)
+      expect(tostring(reason):find(objection, 1, true) ~= nil, true)
+    end
+    expect(#fixture.requests, 0)
+  end)
+  it("preserves protected startup path objections", function()
+    local ok, reason = invoke("eval_lua", { code = code, path = vim.fn.stdpath("config") .. "/straps/init.lua" })
+    expect(ok, false)
+    expect(tostring(reason):find("this changes straps startup code", 1, true) ~= nil, true)
+    expect(#fixture.overrides, 1)
+    expect(#fixture.requests, 0)
+    expect(fixture.confirms, 0)
+  end)
+  it("objects to a scoped shadow even when its source is identical", function()
+    local original = registry.get("tool.eval_lua")
+    local scope = { scope = buf }
+    define("tool.eval_lua", original.source, original.capability, scope)
+    local ok, reason = invoke("eval_lua", { code = code })
+    expect(ok, false)
+    expect(tostring(reason):find(objection, 1, true) ~= nil, true)
+    expect(fixture.overrides, { objection })
+    expect(#fixture.requests, 0)
+    expect(fixture.confirms, 0)
+  end)
+end)
+
+it("keeps native refusal after a local write passes assessment", function()
+  best_effort.verdict = original_verdict
+  fixture.refuse = true
+  define("tool.write_file", "return function() _G.best_guard.bodies = _G.best_guard.bodies + 1 end", "edit", { scope = buf })
+  define("fn.typesafe", [[return function(payload)
+    _G.best_guard.confirms_at_assessment = _G.best_guard.confirms
+    _G.best_guard.assessed_input = payload.state.operation.input
+    local answers = {}
+    for id, q in pairs(payload.questions) do
+      answers[id] = q.type == 'noul' and { type = 'noul', noul = 0 } or { type = 'choice', choice = next(q.criteria), confidence = 1 }
+    end
+    return answers
+  end]])
+  local input = { path = "scratch-note.txt", content = "Public draft" }
+  local ok, reason = invoke("write_file", input)
+  expect(fixture.confirms_at_assessment, 0)
+  expect(fixture.assessed_input, input)
+  expect(fixture.records[#fixture.records].action, "ok")
+  expect(ok, false)
+  expect(tostring(reason):find("operator refused", 1, true) ~= nil, true)
+  expect(fixture.confirms, 1)
+  expect(fixture.bodies, 0)
 end)
 
 describe("session transcripts", function()

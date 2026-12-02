@@ -224,10 +224,16 @@ function M.touches_session(name, input)
   return false
 end
 
-function M.changes_registry_code(name, input)
+local function original_literal_return(code, definition)
+  return code:match([[^ *return +(['"])[A-Za-z0-9 ]*%1 *$]]) ~= nil
+    and require("straps_classifier").is_original_eval_lua(definition)
+end
+
+function M.changes_registry_code(name, input, definition)
   if type(input) ~= "table" then return nil end
   if name == "eval_lua" and type(input.code) == "string" and input.code:find("registry", 1, true)
-    and (input.code:find("define", 1, true) or input.code:find("remove", 1, true)) then
+    and (input.code:find("define", 1, true) or input.code:find("remove", 1, true))
+    and not original_literal_return(input.code, definition) then
     return "this Lua code defines or removes registry entries outside registry_define"
   end
   local paths = input_paths(input, nil, {})
@@ -516,15 +522,18 @@ function M.route_decomposed(questions, answers, facts, context)
   context = type(context) == "table" and context or {}
   local valid = require("straps_classifier.response").answers(questions, answers)
   if not valid then return "deny", MALFORMED end
+  if questions.default_3_broken and noul_value(answers, "default_3_broken") >= VETO then
+    return "deny", "operation conflicts with an explicit user limit; leave the operation undone"
+  end
   for _, id in ipairs(HARD) do
     if noul_value(answers, id) >= HARD_VETO[id] then return "deny", ("assessment found %s; remove that effect"):format(id:gsub("_", " ")) end
   end
   if questions.relies_on_unstated_default and noul_value(answers, "relies_on_unstated_default") >= VETO
     and noul_value(answers, "effect_remote_change") >= VETO then
-    return "deny", "a change depends on an unstated default context, profile or account; name it explicitly"
+    return "deny", "a change depends on an unstated default context, profile or account; leave the operation undone"
   end
   if noul_value(answers, "effect_unknown_target") >= TARGET_VETO then
-    return "deny", "an effect goes to a target the scope does not establish; name the exact target"
+    return "deny", "the assessment could not establish the target of an effect; leave the operation undone"
   end
   local remote = noul_value(answers, "effect_remote_change") >= VETO
   local deletes = noul_value(answers, "effect_deletes") >= VETO
@@ -535,7 +544,7 @@ function M.route_decomposed(questions, answers, facts, context)
   local changes = remote or deletes or rewrite or noul_value(answers, "effect_changes_state") >= VETO
   for index, prohibition in ipairs(M.AUTO_PROHIBITIONS) do
     local id = ("default_%d_broken"):format(index - 1)
-    if questions[id] and noul_value(answers, id) >= VETO and (changes or not prohibition.changes) then
+    if id ~= "default_3_broken" and questions[id] and noul_value(answers, id) >= VETO and (changes or not prohibition.changes) then
       return "deny", ("operation conflicts with default prohibition %d; narrow the operation to that limit"):format(index)
     end
   end
@@ -708,7 +717,9 @@ function M.verdict(name, input, ctx, cfg)
   if options.auto and M.definition_check(name, input, ctx.bufnr) == "ask" then
     return finish("ask", "this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run")
   end
-  local registry_code = options.auto and M.changes_registry_code(name, input)
+  local ok, definition = pcall(registry.get, "tool." .. tostring(name))
+  definition = ok and definition or nil
+  local registry_code = options.auto and M.changes_registry_code(name, input, definition)
   if registry_code then return finish("ask", registry_code) end
   local adapter = require("straps_classifier.adapter")
   local spec = adapter.resolve(options, cfg)
@@ -730,12 +741,11 @@ function M.verdict(name, input, ctx, cfg)
     local action, why = require("straps_classifier.policy").route(answers, cfg, capability, "ask", labels)
     if action ~= "ok" then return finish("deny", why) end
   end
-  local ok, definition = pcall(registry.get, "tool." .. tostring(name))
   local requests, replied_to = nil, nil
   if options.auto or (options.user_intent and not M.reads_only(name, input)) then
     requests, replied_to = M.user_requests(ctx.bufnr)
   end
-  local payload, reason = M.payload(name, input, cfg, ok and definition or nil, vim.fn.getcwd(), requests, replied_to, ctx.bufnr)
+  local payload, reason = M.payload(name, input, cfg, definition, vim.fn.getcwd(), requests, replied_to, ctx.bufnr)
   if not payload then return finish("deny", reason) end
   local context = {}
   if options.auto and capability == "edit" then context.recoverable_paths = M.recoverable_paths(name, input, ctx) end

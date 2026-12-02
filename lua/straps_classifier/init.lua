@@ -39,6 +39,12 @@ M.install_error = nil
 -- assignment to M.config (from eval_lua, say) changes nothing the classifier
 -- does. Before setup() runs there is nothing to freeze and M.config is used.
 local snapshot = nil
+local original_eval_lua_identity
+
+function M.is_original_eval_lua(definition)
+  return original_eval_lua_identity ~= nil and type(definition) == "table"
+    and definition.identity == original_eval_lua_identity
+end
 
 function M.effective()
   return vim.deepcopy(snapshot or M.config)
@@ -140,6 +146,14 @@ function M.setup(opts)
   if best_enabled then
     assert(not enabled and M.config.contextual == false, "straps_classifier: best_effort and contextual are mutually exclusive")
     assert(registry.trusted_setup_allowed(), "straps_classifier: best_effort setup must precede sessions and guard freeze")
+    if registry.trusted_default_tools then
+      for _, definition in ipairs(registry.trusted_default_tools()) do
+        if definition.name == "tool.eval_lua" then
+          original_eval_lua_identity = definition.identity
+          break
+        end
+      end
+    end
   end
   if enabled then
     assert(registry.trusted_setup_allowed(), "straps_classifier: contextual setup must precede sessions and guard freeze")

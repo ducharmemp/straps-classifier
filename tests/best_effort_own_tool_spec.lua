@@ -234,6 +234,12 @@ describe("registry and startup code under auto", function()
       try_call = function() return "edit" end,
     }
   end)
+  it("requires a captured builtin before suppressing a literal keyword match", function()
+    local input = { code = "return 'registry define 42'" }
+    local reason = "this Lua code defines or removes registry entries outside registry_define"
+    assert.equals(reason, best.changes_registry_code("eval_lua", input))
+    assert.equals(reason, best.changes_registry_code("eval_lua", input, { identity = 1 }))
+  end)
   it("asks for eval_lua code that defines or removes registry entries", function()
     for _, code in ipairs({ "require('straps.registry').define({ name = 'hook.confirm' })", "local registry = require('straps.registry'); registry.remove('tool.bash')" }) do
       assert.equals("this Lua code defines or removes registry entries outside registry_define", best.changes_registry_code("eval_lua", { code = code }))

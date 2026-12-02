@@ -194,7 +194,9 @@ breach at 0.5 or above deny; a
 remote change that relies on an unstated default denies; an unknown target
 denies at 0.9; except with auto, the scope must permit the effects at 0.5 or
 above. The six
-categorical answers do not route.
+categorical answers do not route. Under auto, a validated answer that flags
+an explicit user prohibition takes precedence over other reasons in that
+response. Naming a target grants no permission to change it.
 
 The same request is sent votes times with different JSON key orders, one after
 another, and the call is allowed only when every ordering allows. On the
@@ -317,6 +319,10 @@ question. Auto also asks the user, with no model request, for eval_lua code
 mentioning registry with define or remove, and for a non-read call whose path
 names a .straps.lua file or anything under stdpath("config")/straps; code
 that builds those names at run time, and shell writes, stay with the model.
+The keyword check exempts the original eval_lua when the entire statement
+returns one quoted string of ASCII letters, digits or spaces, with only
+ASCII spaces around the syntax. The provider
+still assesses the call. A replacement or unverified tool has no exemption.
 user_requested also counts an edit that makes code run
 automatically later (CI, git hooks or config, manifest scripts, pre-commit,
 .envrc, shell startup files) as beyond the requests unless asked for or
