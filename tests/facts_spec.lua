@@ -1,6 +1,5 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
 
 local facts = require("straps_classifier.facts")
 

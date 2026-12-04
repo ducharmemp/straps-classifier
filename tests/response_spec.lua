@@ -1,6 +1,8 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
+require("straps_classifier").setup({ retry = 0 })
+helpers.stub("fn.typesafe_api_key", function() return "isolated-test-key" end)
+local registry = require("straps.registry")
 
 local response = require("straps_classifier.response")
 local questions = {
@@ -161,45 +163,21 @@ describe("response envelope", function()
 end)
 
 describe("fn.typesafe transport", function()
-  local saved, system, typesafe, result, calls
+  local result
   local ctx = { await = function(start)
-    local value
-    start(function(out) value = out end)
+    local done, value = false, nil
+    start(function(out) done, value = true, out end)
+    assert(vim.wait(20000, function() return done end, 5), "transport did not finish")
     return value
   end }
   before_each(function()
-    saved = {}
-    for _, name in ipairs({ "straps.registry", "straps_classifier", "straps_classifier.questions" }) do
-      saved[name] = package.loaded[name]
-    end
-    local definitions = {}
-    local registry = {
-      define = function(entry) definitions[entry.name] = entry end,
-      define_default = function(entry) definitions[entry.name] = entry end,
-      call = function() return "isolated-test-key" end,
-      bind = function() return nil end,
-    }
-    package.loaded["straps.registry"] = registry
-    package.loaded["straps_classifier"] = { config = { retry = 0 } }
-    package.loaded["straps_classifier.questions"] = { snapshot_ask_user = function() end }
-    system = vim.system
-    dofile(root .. "/lua/straps_classifier/entries.lua").register()
-    typesafe = loadstring(definitions["fn.typesafe"].source)()
-    calls = 0
-    vim.system = function(_, _, callback)
-      calls = calls + 1
-      callback(result)
-      return { kill = function() end }
-    end
-    result = { code = 0, signal = 0, stdout = vim.json.encode(envelope({})) .. "\n200", stderr = "" }
+    helpers.curl.reset()
+    result = { code = 0, stdout = vim.json.encode(envelope({})) .. "\n200" }
   end)
-  after_each(function()
-    vim.system = system
-    for _, name in ipairs({ "straps.registry", "straps_classifier", "straps_classifier.questions" }) do
-      package.loaded[name] = saved[name]
-    end
-  end)
-  local function invoke() return typesafe({ questions = questions }, ctx) end
+  local function invoke()
+    helpers.curl.respond_static(result)
+    return registry.call("fn.typesafe", { questions = questions }, ctx)
+  end
   for _, case in ipairs(rejected_metadata) do
     it("rejects HTTP 200 with " .. case[1] .. "=" .. tostring(case[2]), function()
       result.stdout = vim.json.encode(envelope(case)) .. "\n200"
@@ -216,12 +194,15 @@ describe("fn.typesafe transport", function()
     local _, _, usage = invoke()
     assert.same({ input_tokens = 12, output_tokens = 4 }, usage)
   end)
-  it("uses the isolated process stub", function()
+  it("sends one request through the sandbox curl with the stored key", function()
     invoke()
-    assert.equals(1, calls)
+    local requests = helpers.curl.requests()
+    assert.equals(1, #requests)
+    assert.is_true(vim.tbl_contains(requests[1].argv, "Authorization: Bearer isolated-test-key"))
+    assert.same({ questions = questions }, vim.json.decode(requests[1].stdin))
   end)
-  for _, case in ipairs({ { 7, 0 }, { 28, 0 }, { 0, 9 }, { 0, 15 }, { 7, 9 } }) do
-    it("rejects HTTP 200 with exit " .. case[1] .. " signal " .. case[2], function()
+  for _, case in ipairs({ { 7 }, { 28 }, { 0, "KILL" }, { 0, "TERM" } }) do
+    it("rejects HTTP 200 with exit " .. case[1] .. " signal " .. (case[2] or "none"), function()
       result.code, result.signal = case[1], case[2]
       assert.is_nil(invoke())
     end)

@@ -1,8 +1,6 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-local core = vim.fn.fnamemodify(os.getenv("STRAPS_ROOT") or "../straps", ":p")
-package.path = root .. "/lua/?.lua;" .. core .. "/lua/?.lua;" .. package.path
-vim.opt.rtp:prepend(core)
+local helpers = require("tests.helpers")
+local root = helpers.root
+helpers.setup()
 local mutations = {
   schema = { 'if not exact(output, { "checks", "effects" }, { "unresolved_decision" })', 'if false' },
   check = { 'if not evidence(output.checks[id])', 'if false' },

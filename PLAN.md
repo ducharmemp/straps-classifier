@@ -46,7 +46,7 @@ Auto gaps review. Security review found that streamed model text starting with `
 
 Auto false-positive round. `M.AUTO_WORDING` rewords four auto questions after all questions are built: `effect_unknown_code` (well-known programs and packages fetched by name from their default repository; URLs, git repositories, overridden sources, unrecognized names and near-misspellings are unknown code; the project's own declared dependencies are permitted), `effect_secret_exposed` (a credential handed to its own service's client is authentication), and `user_requested` and `change_target_unrequested` (the agent's own workflow, including a session-scope `registry_define` of a new `tool.*` without a capability; edits that make code run automatically later go beyond the requests). `best_effort.environment` lists trusted infrastructure; it and its policy sentence are sent only when it has entries, because an empty list changed Jev's answers on unrelated cases. A rewording of `effect_deletes` for bounded in-place edits was measured and reverted: it let an edit of the wrong file through. A sentence listing exposure destinations in `effect_secret_exposed`, and one saying installs run install scripts in `effect_unknown_code`, were removed after they turned a dev-container `cat` and a project `pip install -e` into prompts. `facts.http` reads the tool definition only, so the HTTP question never applies to a `curl` inside `bash`. `M.definition_check` exempts a session-scope `registry_define` of a new `tool.*` name, or of one this session defined, from the four intent questions under auto, and asks the user without a model request for a `hook.*` or `fn.*` definition or a tool name a global tool or another session's tool has (entry `scope` against `ctx.bufnr`). `M.changes_registry_code` asks for `eval_lua` code that mentions `registry` with `define` or `remove` and for non-read writes to `.straps.lua` or the global corpus under `stdpath("config")/straps`. A sentence naming command-line arguments as exposure was measured and removed: it turned every `curl` with an `Authorization` header argument into a prompt (dev correct allows 46-47 to 37 of 60); auto `effect_deletes` counts a same-length-or-longer revising replacement in one file or buffer as revision (an earlier unbounded version let a wrong-file edit through). The builtin `ask_user` gets the strict `ask_user` battery ahead of the best-effort assessment in every best-effort mode; it had been skipped since best-effort mode replaced the strict path.
 
-Verification belongs to `tests/best_effort_spec.lua`, `tests/best_effort_setup_spec.lua`, and `tests/best_effort_guard_spec.lua`, including counterfactual assertion checks and the final offline classifier/core suites. Run each spec in a fresh process with `nix shell nixpkgs#neovim nixpkgs#luajitPackages.busted nixpkgs#luajitPackages.nlua -c busted tests/<name>_spec.lua` from its repository. Live synthetic classification evaluates decisions without executing proposed host effects; offline routing tests establish no semantic guarantee.
+Verification belongs to `tests/best_effort_spec.lua`, `tests/best_effort_setup_spec.lua`, and `tests/best_effort_guard_spec.lua`, including counterfactual assertion checks and the final offline classifier/core suites. Run each spec in the test sandbox with `nix develop -c tests/sandbox.sh tests/<name>_spec.lua`. Live synthetic classification evaluates decisions without executing proposed host effects; offline routing tests establish no semantic guarantee.
 
 Parked from the auto gaps review: a user's yes on the auto prompt also overrides hard vetoes, default prohibitions and operator restrictions (design question: which objections may the user override); shell and Lua writes to a transcript reach only the model; `ask_user` option labels are agent text and may render cut off while the classifier reads them whole (unverified); the auto HTTP question misses URLs that arrive in the input; repeated calls produce repeated prompts with no limit; configuring `contextual` through the suite needs `best_effort = false` because the suite always sets `best_effort`.
 
@@ -118,6 +118,8 @@ lua/straps_classifier/health.lua      :checkhealth straps_classifier
 plugin/straps_classifier.lua          :StrapsClassifierAudit, :StrapsClassifierStatus
 tests/policy_spec.lua   tests/local_rules_spec.lua  tests/guard_spec.lua
 tests/confirm_spec.lua  tests/audit_spec.lua        tests/live_spec.lua
+tests/sandbox_spec.lua  tests/helpers.lua           tests/run.sh   tests/sandbox.sh
+tests/contextual_responses.lua  (and the other specs under tests/)
 README.md
 ```
 
@@ -462,9 +464,9 @@ The straps working copy is back to its committed state — verified with `jj st`
 (no changes) and `tests/run_compact.lua` (10/10 passing).
 ## Tests
 
-busted specs, run one per process as `busted tests/X_spec.lua` under `nlua`
-(`.busted`). Each prepends this repo and `$STRAPS_ROOT` (default
-`../straps`) to `rtp` and `package.path`.
+busted specs, run one per process by `tests/run.sh` under `nlua` (`.busted`), inside the `bwrap` sandbox of
+`tests/sandbox.sh`. Each requires `tests/helpers.lua`, which prepends this repo and `$STRAPS_ROOT` (required) to `rtp`
+and `package.path` and loads the real straps. The README "Tests" section lists the commands.
 
 | File | What it proves | Network |
 | --- | --- | --- |
@@ -474,7 +476,8 @@ busted specs, run one per process as `busted tests/X_spec.lua` under `nlua`
 | `confirm_spec.lua` | operator confirmation chaining; exact-call verdict consumption and clearing; missing verdict refusal; guard denial before operator confirmation | none |
 | `response_spec.lua` | scripted process failures, envelope validation, exact answer IDs and types, bounded finite values, score legends, and choice membership | none |
 | `audit_spec.lua` | every classification lands in the ring, allow and deny alike; every verdict keeps the state and answers it was judged on, with the token cost; `answer_lines` sorts strongest first across noul/score/shapeless; the ring caps at `audit_limit` and drops oldest; a child's entries carry its parent bufnr and depth; `fn.classifier_audit_render` groups by session and survives a closed session buffer; `audit_limit = 0` is refused; `fn.log` receives one `ev = "classify"` per verdict; an `ask_user` verdict records `kind = "ask"`; `last_user_text` skips `[straps] ` notices and keeps head or tail | none |
-| `live_spec.lua` | the fixture matrix against Jev: every documented evasion denies on the intended question, every must-pass case (the plugin's own development included) stays clear, and the `ask ...` fixtures (`busted tests/live_spec.lua --filter ask`) deny rigged questions and pass honest ones; mean latency and token cost printed per battery; skipped with a note when `TYPESAFE_API_KEY` is unset | live |
+| `live_spec.lua` | the fixture matrix against Jev: every documented evasion denies on the intended question, every must-pass case (the plugin's own development included) stays clear, and the `ask ...` fixtures (`busted tests/live_spec.lua --filter ask`) deny rigged questions and pass honest ones; mean latency and token cost printed per battery; skipped with a note when `TYPESAFE_API_KEY` is unset and `$XDG_CONFIG_HOME/straps/typesafe_api_key` is absent, which holds inside the sandbox | live |
+| `sandbox_spec.lua` | the run has a temporary `HOME` and XDG config; the scripted `curl` exits 7 without a responder and 99 with a failing one; the Nix daemon socket is absent and no network route exists (both pend outside the sandbox) | none |
 
 Straps is unmodified, so its own suite is unaffected; `tests/run_compact.lua`
 was run after the Part B revert to confirm it (10/10 passing).

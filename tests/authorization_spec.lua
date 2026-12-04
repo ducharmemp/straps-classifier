@@ -1,6 +1,5 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-package.path = root .. "/lua/?.lua;" .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
 local policy = require("straps_classifier.authorization")
 local questions = require("straps_classifier.contextual_questions")
 local config = { positive_threshold = 0.9, conflict_threshold = 0.8 }

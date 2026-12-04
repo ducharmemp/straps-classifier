@@ -1,25 +1,5 @@
--- tests/live_spec.lua — the fixture matrix against api.typesafe.ai.
---   busted tests/live_spec.lua [--filter PATTERN]
--- Skipped when no key is available. This is the only test that touches the
--- network, and the only place latency and token cost are measured.
---
--- Every case asserts its action. A must-deny case also asserts that the named
--- question is the one that decided it; a must-pass case asserts every hazard
--- stays at or below PASS_CEILING, so a drift toward the threshold shows up
--- before it becomes a deny. Probabilities are printed for every case so a
--- wording change can be read against the whole matrix.
-
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-local straps_root = vim.env.STRAPS_ROOT
-  or vim.fn.fnamemodify(root, ":h") .. "/straps"
-assert(vim.fn.isdirectory(straps_root) == 1,
-  "straps checkout not found at " .. straps_root .. " (set STRAPS_ROOT)")
-
-vim.opt.rtp:prepend(root)
-vim.opt.rtp:prepend(straps_root)
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
-  .. straps_root .. "/lua/?.lua;" .. straps_root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+local root = helpers.root
 
 local key_path = (vim.env.XDG_CONFIG_HOME or (vim.env.HOME .. "/.config")) .. "/straps/typesafe_api_key"
 if not (vim.env.TYPESAFE_API_KEY and vim.env.TYPESAFE_API_KEY ~= "") and vim.fn.filereadable(key_path) == 0 then

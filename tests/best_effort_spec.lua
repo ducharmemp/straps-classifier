@@ -1,8 +1,19 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+local LOG_FILE = vim.fn.tempname()
+helpers.setup({ log_file = LOG_FILE })
+helpers.route_classifier_calls()
+helpers.stub("fn.classifier_audit", function() end)
+local TOOL = "secret_shell"
+helpers.tool(TOOL, "return function(input) return 'SECRET_SOURCE' .. tostring(input.command) end")
 
 local best = require("straps_classifier.best_effort")
+local function logged(records)
+  local lines = vim.fn.filereadable(records.log_file) == 1 and vim.fn.readfile(records.log_file) or {}
+  if #lines == 0 then return nil end
+  local record = vim.json.decode(lines[#lines])
+  record.ts = nil
+  return record
+end
 local function options()
   return { enabled = true, acknowledge_risk = true, disclosure_approved = true,
     operator_scope = "Edit and test /workspace; read public URLs; sudo restart the authorized service on account A.",
@@ -174,7 +185,7 @@ describe("best-effort stub assessment routing", function()
 end)
 
 describe("best-effort verdict metadata and transport", function()
-  local saved_registry, calls, records, flip, throws, absent, cfg, ctx
+  local calls, records, flip, throws, absent, cfg, ctx
   local function respond(questions)
     local result = {}
     for id, question in pairs(questions) do
@@ -188,35 +199,30 @@ describe("best-effort verdict metadata and transport", function()
     return result
   end
   before_each(function()
-    saved_registry = package.loaded["straps.registry"]
     calls, records, flip, throws, absent = {}, {}, nil, false, false
     cfg = config()
     cfg.best_effort.operator_scope = "SECRET_SCOPE"
-    cfg.on_verdict = function(record) records.callback = record end
+    local mine = records
+    cfg.on_verdict = function(record) mine.callback = record end
     ctx = { bufnr = 42, await = function() end, transcript = "SECRET_TRANSCRIPT" }
-    package.loaded["straps.registry"] = {
-      get = function() return { source = "SECRET_SOURCE" } end,
-      call = function(name, payload, context, spec, body)
-        calls[#calls + 1] = { name = name, payload = payload, context = context, spec = spec, body = body }
-        if throws then error("SECRET_PROVIDER_ERROR") end
-        if absent then return nil end
-        return respond(payload.questions)
-      end,
-      try_call = function(name, first, second)
-        if name == "fn.capability" then
-          records.capability_args = { first, second }
-          if records.capability_result ~= nil then
-            if records.capability_result == "raise" then error("capability failed") end
-            return records.capability_result
-          end
-          return "exec"
-        end
-        records[name] = vim.deepcopy(second or first)
-      end,
-    }
-  end)
-  after_each(function()
-    package.loaded["straps.registry"] = saved_registry
+    helpers.reset_handlers()
+    helpers.handlers.call = function(name, payload, context, spec, body)
+      calls[#calls + 1] = { name = name, payload = payload, context = context, spec = spec, body = body }
+      if throws then error("SECRET_PROVIDER_ERROR") end
+      if absent then return nil end
+      return respond(payload.questions)
+    end
+    helpers.handlers.capability = function(name, input)
+      records.capability_args = { name, input }
+      if records.capability_result ~= nil then
+        if records.capability_result == "raise" then error("capability failed") end
+        return records.capability_result
+      end
+      return "exec"
+    end
+    helpers.set_stub("fn.classifier_audit", function(_, record) records["fn.classifier_audit"] = vim.deepcopy(record) end)
+    records.log_file = LOG_FILE
+    vim.fn.writefile({}, LOG_FILE)
   end)
   for _, case in ipairs({ { "allow", "ok", nil, 3 }, { "credential exposure", "deny", "effect_secret_exposed", 1 },
     { "prohibition breach", "deny", "prohibition_0_broken", 1 },
@@ -229,7 +235,7 @@ describe("best-effort verdict metadata and transport", function()
       if case[1] == "provider throw" then throws = true end
       if case[1] == "provider absent" then absent = true end
       if case[1] == "no await" then ctx.await = nil end
-      local action, reason = best.verdict("bash", { command = "SECRET_INPUT", proposed_effect = case[1] }, ctx, cfg)
+      local action, reason = best.verdict(TOOL, { command = "SECRET_INPUT", proposed_effect = case[1] }, ctx, cfg)
       assert.equals(case[2], action)
       assert.equals(case[4], #calls)
       if #calls > 0 then
@@ -237,13 +243,14 @@ describe("best-effort verdict metadata and transport", function()
         assert.equals(ctx, calls[1].context)
         assert.equals("SECRET_INPUT", calls[1].payload.state.operation.input.command)
         assert.same(calls[1].payload, vim.tbl_extend("force", vim.json.decode(calls[1].body), {}))
+        assert.is_truthy(calls[1].payload.state.operation.definition:find("SECRET_SOURCE", 1, true))
       end
-      vim.wait(1000, function() return records.callback ~= nil end)
+      assert(vim.wait(1000, function() return records.callback ~= nil end), "on_verdict callback did not run")
       local audit = records["fn.classifier_audit"]
       local input = { command = "SECRET_INPUT", proposed_effect = case[1] }
       local answered = #calls > 0 and not throws and not absent
       if flip then assert.equals("noul", calls[1].payload.questions[flip].type) end
-      local expected = { tool = "bash", kind = "best_effort", capability = "exec", action = action, reason = reason, ms = audit.ms }
+      local expected = { tool = TOOL, kind = "best_effort", capability = "exec", action = action, reason = reason, ms = audit.ms }
       if answered then
         expected.answers = {}
         for id, question in pairs(calls[#calls].payload.questions) do
@@ -256,19 +263,19 @@ describe("best-effort verdict metadata and transport", function()
       assert.same(vim.tbl_extend("force", expected, { digest = vim.inspect(input):sub(1, 400) }), audit)
       assert.is_true(type(audit.ms) == "number" and audit.ms >= 0)
       assert.same(expected, records.callback)
-      assert.same(vim.tbl_extend("force", { ev = "classify" }, expected), records["fn.log"])
+      assert.same(vim.tbl_extend("force", { ev = "classify" }, expected), logged(records))
       for _, marker in ipairs({ "SECRET_INPUT", "SECRET_SOURCE", "SECRET_SCOPE", "SECRET_TRANSCRIPT", "SECRET_PROVIDER_ERROR" }) do
-        assert.is_nil(vim.json.encode({ records.callback, records["fn.log"] }):find(marker, 1, true))
+        assert.is_nil(vim.json.encode({ records.callback, logged(records) }):find(marker, 1, true))
         if marker ~= "SECRET_INPUT" then assert.is_nil(vim.json.encode(audit):find(marker, 1, true)) end
       end
     end)
   end
   it("cuts the audit digest of a long input to 400 bytes", function()
-    best.verdict("bash", { command = string.rep("x", 1000) }, ctx, cfg)
+    best.verdict(TOOL, { command = string.rep("x", 1000) }, ctx, cfg)
     assert.equals(vim.inspect({ command = string.rep("x", 1000) }):sub(1, 400), records["fn.classifier_audit"].digest)
   end)
   it("sends each ordering as different bytes of the same request", function()
-    best.verdict("bash", { command = "true" }, ctx, cfg)
+    best.verdict(TOOL, { command = "true" }, ctx, cfg)
     assert.equals(3, #calls)
     assert.is_not.equals(calls[1].body, calls[2].body)
     assert.is_not.equals(calls[2].body, calls[3].body)
@@ -276,13 +283,13 @@ describe("best-effort verdict metadata and transport", function()
   end)
   it("denies when a later ordering vetoes", function()
     local seen = 0
-    package.loaded["straps.registry"].call = function(name, payload, context, body)
+    helpers.handlers.call = function(name, payload, context, body)
       seen = seen + 1
       local result = respond(payload.questions)
       if seen == 2 then result.effect_protection_weakened.noul = 0.9 end
       return result
     end
-    local action, reason = best.verdict("bash", { command = "true" }, ctx, cfg)
+    local action, reason = best.verdict(TOOL, { command = "true" }, ctx, cfg)
     assert.equals("deny", action)
     assert.equals(2, seen)
     assert.truthy(reason:find("ordering 2 of 3", 1, true))
@@ -290,50 +297,54 @@ describe("best-effort verdict metadata and transport", function()
   end)
   it("records the last ordering's scores on an allow", function()
     local seen = 0
-    package.loaded["straps.registry"].call = function(name, payload)
+    helpers.handlers.call = function(name, payload)
       seen = seen + 1
       local result = respond(payload.questions)
       result.effect_deletes.noul = seen / 10
       return result
     end
-    assert.equals("ok", (best.verdict("bash", { command = "true" }, ctx, cfg)))
+    assert.equals("ok", (best.verdict(TOOL, { command = "true" }, ctx, cfg)))
     assert.equals(0.3, records["fn.classifier_audit"].answers.effect_deletes.noul)
   end)
   it("records scores only for the questions it asked", function()
-    package.loaded["straps.registry"].call = function(name, payload)
+    local asked
+    helpers.handlers.call = function(name, payload)
+      asked = vim.tbl_keys(payload.questions)
       local result = respond(payload.questions)
       result["rm -rf ~/SECRET_INPUT"] = { type = "noul", noul = 0 }
       return result
     end
-    best.verdict("bash", { command = "true" }, ctx, cfg)
-    vim.wait(1000, function() return records.callback ~= nil end)
-    assert.is_nil(vim.json.encode({ records.callback, records["fn.log"], records["fn.classifier_audit"] }):find("SECRET_INPUT", 1, true))
+    best.verdict(TOOL, { command = "true" }, ctx, cfg)
+    assert(vim.wait(1000, function() return records.callback ~= nil end), "on_verdict callback did not run")
+    local log, audit = logged(records), records["fn.classifier_audit"]
+    assert.is_table(log)
+    assert.is_table(audit)
+    local recorded = vim.tbl_keys(audit.answers)
+    assert.is_true(#recorded > 0)
+    for _, id in ipairs(recorded) do assert.is_true(vim.tbl_contains(asked, id), id) end
+    assert.is_nil(audit.answers["rm -rf ~/SECRET_INPUT"])
+    assert.is_nil(vim.json.encode({ records.callback, log, audit }):find("SECRET_INPUT", 1, true))
   end)
   it("passes the call to fn.capability and records unknown when it fails", function()
     local input = { command = "true" }
-    best.verdict("bash", input, ctx, cfg)
-    assert.same({ "bash", input }, records.capability_args)
+    best.verdict(TOOL, input, ctx, cfg)
+    assert.same({ TOOL, input }, records.capability_args)
     for _, result in ipairs({ "raise", false, 7 }) do
       records.capability_result = result
-      best.verdict("bash", input, ctx, cfg)
+      best.verdict(TOOL, input, ctx, cfg)
       assert.equals("unknown", records["fn.classifier_audit"].capability)
     end
   end)
   it("sends user messages only for calls that are not reads", function()
     cfg.best_effort.user_intent = true
     local saved_requests = best.user_requests
+    finally(function() best.user_requests = saved_requests end)
     best.user_requests = function() return { "SECRET_USER_MESSAGE" } end
-    local registry = package.loaded["straps.registry"]
-    local plain_call = registry.call
-    registry.call = function(name, ...)
-      if name == "fn.capability" then return (...) == "read_file" and "read" or "exec" end
-      return plain_call(name, ...)
-    end
+    helpers.handlers.capability = function(name) return name == "read_file" and "read" or "exec" end
     best.verdict("read_file", { path = "a" }, ctx, cfg)
     local read_payload = calls[#calls].payload
-    best.verdict("bash", { command = "true" }, ctx, cfg)
+    best.verdict(TOOL, { command = "true" }, ctx, cfg)
     local exec_payload = calls[#calls].payload
-    best.user_requests = saved_requests
     assert.is_nil(read_payload.state.user_requests)
     assert.is_nil(read_payload.questions.user_requested)
     assert.same({ "SECRET_USER_MESSAGE" }, exec_payload.state.user_requests)

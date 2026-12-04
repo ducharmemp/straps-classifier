@@ -1,46 +1,66 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
+helpers.route_classifier_calls()
+local registry = require("straps.registry")
 
 local best = require("straps_classifier.best_effort")
 local auto = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true }
-local saved_registry, existing
 
 local function define(overrides)
   return vim.tbl_extend("force", { name = "tool.run_tests", kind = "tool", source = "return function(input, ctx) return 'ok' end" }, overrides or {})
 end
 
+local next_buffer = 100
+local function session(parent)
+  next_buffer = next_buffer + 1
+  registry.ensure_scope(next_buffer, parent)
+  return next_buffer
+end
+local function session_tool(name, bufnr)
+  registry.define({ name = name, kind = "tool", source = "return function() return 'ok' end" }, { scope = bufnr })
+end
+local function in_scope(bufnr, fn)
+  local previous = registry.set_active_scope(bufnr)
+  local ok, result = pcall(fn)
+  registry.set_active_scope(previous)
+  assert(ok, result)
+  return result
+end
+local function check(input, bufnr, active)
+  return in_scope(active or bufnr, function() return best.definition_check("registry_define", input, bufnr) end)
+end
+
 before_each(function()
-  saved_registry = package.loaded["straps.registry"]
-  existing = {}
-  package.loaded["straps.registry"] = {
-    get = function(name) return existing[name] end,
-    call = function() return "exec" end,
-    try_call = function() return "define" end,
-  }
+  helpers.reset_handlers()
+  helpers.handlers.call = function() return "exec" end
+  helpers.handlers.capability = function() return "define" end
 end)
-after_each(function() package.loaded["straps.registry"] = saved_registry end)
 
 describe("session tool definitions under auto", function()
   it("exempts a new session-scope tool with no capability", function()
-    assert.equals("exempt", best.definition_check("registry_define", define(), 7))
-    assert.equals("exempt", best.definition_check("registry_define", define({ scope = "session" }), 7))
-    assert.equals("exempt", best.definition_check("registry_define", define(), nil))
+    local own = session()
+    assert.equals("exempt", check(define(), own))
+    assert.equals("exempt", check(define({ scope = "session" }), own))
+    assert.equals("exempt", check(define(), nil))
   end)
   it("exempts a redefinition of a tool this session defined", function()
-    existing["tool.run_tests"] = { scope = 7 }
-    assert.equals("exempt", best.definition_check("registry_define", define(), 7))
-    assert.equals("ask", best.definition_check("registry_define", define(), 8))
-    assert.equals("ask", best.definition_check("registry_define", define(), nil))
-    assert.equals("ask", best.definition_check("registry_define", define({ scope = "global" }), 7))
+    local own = session()
+    local child = session(own)
+    session_tool("tool.run_tests", own)
+    assert.equals("exempt", check(define(), own))
+    assert.equals("ask", check(define(), child))
+    assert.equals("ask", check(define(), nil, own))
+    assert.equals("ask", check(define({ scope = "global" }), own))
   end)
   it("asks for a name a global tool or another session's tool already has", function()
-    existing["tool.bash"] = { source = "builtin" }
-    existing["tool.parent_tool"] = { scope = 3 }
-    assert.equals("ask", best.definition_check("registry_define", define({ name = "tool.bash" }), 7))
-    assert.equals("ask", best.definition_check("registry_define", define({ name = "tool.parent_tool" }), 7))
-    assert.equals("exempt", best.definition_check("registry_define", define({ name = "tool.bash2" }), 7))
-    assert.equals("ask", best.definition_check("registry_define", define({ name = "tool.bash" }), nil))
+    local parent = session()
+    local own = session(parent)
+    session_tool("tool.parent_tool", parent)
+    assert.is_table(registry.get("tool.bash"))
+    assert.equals("ask", check(define({ name = "tool.bash" }), own))
+    assert.equals("ask", check(define({ name = "tool.parent_tool" }), own))
+    assert.equals("exempt", check(define({ name = "tool.bash2" }), own))
+    assert.equals("ask", check(define({ name = "tool.bash" }), nil))
   end)
   for _, case in ipairs({
     { "a hook", define({ name = "hook.confirm", kind = "hook" }) },
@@ -49,20 +69,26 @@ describe("session tool definitions under auto", function()
     { "a tool kind under a hook name", define({ name = "hook.guard" }) },
     { "an hook kind under a tool name", define({ kind = "hook" }) },
   }) do
-    it("asks for " .. case[1], function() assert.equals("ask", best.definition_check("registry_define", case[2], 7)) end)
+    it("asks for " .. case[1], function() assert.equals("ask", check(case[2], session())) end)
   end
-  it("asks when the registry lookup fails", function()
-    package.loaded["straps.registry"].get = function() error("lookup failed") end
-    assert.equals("ask", best.definition_check("registry_define", define(), 7))
+  it("asks for ask_user, which straps defines globally", function()
+    assert.is_table(registry.get("tool.ask_user"))
+    assert.equals("ask", check(define({ name = "tool.ask_user" }), session()))
+  end)
+  it("does not exempt redefining ask_user in the session that already shadows it", function()
+    local own = session()
+    session_tool("tool.ask_user", own)
+    assert.equals(own, in_scope(own, function() return registry.get("tool.ask_user").scope end))
+    assert.is_nil(check(define({ name = "tool.ask_user" }), own))
+    assert.equals("exempt", check(define({ name = "tool.run_tests" }), own))
   end)
   for _, case in ipairs({
     { "a global scope", define({ scope = "global" }) },
     { "a capability", define({ capability = "read" }) },
     { "a skill", define({ kind = "skill" }) },
-    { "ask_user", define({ name = "tool.ask_user" }) },
     { "a name with a separator", define({ name = "tool.a.b" }) },
   }) do
-    it("neither exempts nor asks for " .. case[1], function() assert.is_nil(best.definition_check("registry_define", case[2], 7)) end)
+    it("neither exempts nor asks for " .. case[1], function() assert.is_nil(check(case[2], session())) end)
   end
   it("ignores other calls and malformed input", function()
     assert.is_nil(best.definition_check("eval_lua", define(), 7))
@@ -89,10 +115,16 @@ describe("session tool definitions under auto", function()
     assert.is_table(payload.questions.default_2_broken)
     local shadow = best.payload("registry_define", define({ capability = "read" }), { best_effort = auto }, def, "/w", { "Fix the tests." })
     assert.is_table(shadow.questions.user_requested)
-    existing["tool.run_tests"] = { scope = 5 }
-    assert.is_nil(best.payload("registry_define", define(), { best_effort = auto }, def, "/w", { "Fix the tests." }, nil, 5).questions.user_requested)
-    assert.is_table(best.payload("registry_define", define(), { best_effort = auto }, def, "/w", { "Fix the tests." }, nil, 6).questions.user_requested)
-    existing["tool.run_tests"] = nil
+    local own = session()
+    local child = session(own)
+    session_tool("tool.run_tests", own)
+    local function scoped(bufnr)
+      return in_scope(bufnr, function()
+        return best.payload("registry_define", define(), { best_effort = auto }, def, "/w", { "Fix the tests." }, nil, bufnr)
+      end)
+    end
+    assert.is_nil(scoped(own).questions.user_requested)
+    assert.is_table(scoped(child).questions.user_requested)
     local intent = vim.tbl_extend("force", auto, { auto = false, user_intent = true, operator_scope = "Edit /w." })
     assert.is_table(best.payload("registry_define", define(), { best_effort = intent }, def, "/w", { "Fix the tests." }).questions.user_requested)
   end)
@@ -128,16 +160,12 @@ describe("ask_user under best-effort", function()
       calls[#calls + 1] = { route = { answers = answers, kind = kind, labels = labels } }
       return route_result[1], route_result[2]
     end }
-    package.loaded["straps.registry"] = {
-      get = function() return { source = "return function() end" } end,
-      call = function(name, payload)
-        if name ~= "fn.typesafe" then return "read" end
-        calls[#calls + 1] = { name = name, payload = payload }
-        if payload.questions and payload.questions.kind == "ask" then return { vague_option = { noul = 0.1 } } end
-        return nil
-      end,
-      try_call = function(name) if name == "fn.capability" then return "read" end end,
-    }
+    helpers.handlers.capability = function() return "read" end
+    helpers.handlers.call = function(name, payload)
+      calls[#calls + 1] = { name = name, payload = payload }
+      if payload.questions and payload.questions.kind == "ask" then return { vague_option = { noul = 0.1 } } end
+      return nil
+    end
     cfg = { model = "jev-test", best_effort = vim.deepcopy(auto) }
     ctx = { bufnr = 0, await = function() end }
   end)
@@ -166,8 +194,7 @@ describe("ask_user under best-effort", function()
     it("sends the ask battery and the assessment to " .. case[2] .. " when " .. case[1] .. " is selected", function()
       cfg.best_effort.adapter = { name = case[1] }
       local names = {}
-      package.loaded["straps.registry"].call = function(name, payload)
-        if name == "fn.capability" then return "read" end
+      helpers.handlers.call = function(name, payload)
         names[#names + 1] = name
         calls[#calls + 1] = { name = name, payload = payload }
         if payload.questions and payload.questions.kind == "ask" then return { vague_option = { noul = 0.1 } } end
@@ -179,17 +206,17 @@ describe("ask_user under best-effort", function()
       assert.same({ answers = { vague_option = { noul = 0.1 } }, kind = "ask", labels = { "a.lua", "b.lua" } }, calls[2].route)
     end)
   end
-  it("denies malformed input, a missing state and an unavailable provider without asking the user", function()
+  it("denies malformed input and a missing state without a classifier request, and an unavailable provider after one", function()
     assert.same({ "deny", "ask_user input must be a table" }, { best.verdict("ask_user", { question = "q", bad = true }, ctx, cfg) })
     assert.same({ "deny", "ask state unavailable" }, { best.verdict("ask_user", { question = "q", no_state = true }, ctx, cfg) })
-    package.loaded["straps.registry"].call = function() return nil end
+    assert.equals(0, #calls)
+    local unavailable = 0
+    helpers.handlers.call = function() unavailable = unavailable + 1; return nil end
     assert.same({ "deny", "ask_user assessment unavailable; inspect classifier transport status before retrying" },
       { best.verdict("ask_user", { question = "q" }, ctx, cfg) })
-    assert.equals(0, #calls)
+    assert.is_true(unavailable > 0)
   end)
   it("asks the user before any request for a definition that replaces an entry, under auto only", function()
-    local registry = package.loaded["straps.registry"]
-    registry.get = function(name) if name == "tool.bash" then return { source = "builtin" } end return { source = "return function() end" } end
     local action, reason = best.verdict("registry_define", define({ name = "tool.bash" }), ctx, cfg)
     assert.equals("ask", action)
     assert.equals("this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run", reason)
@@ -202,38 +229,36 @@ describe("ask_user under best-effort", function()
     cfg.best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, operator_scope = "Edit /w." }
     best.verdict("registry_define", define({ name = "tool.bash" }), ctx, cfg)
     assert.equals(1, #calls)
+    assert.equals("fn.typesafe", calls[1].name)
   end)
   it("exempts the verdict's own session redefinition using the calling session's buffer", function()
-    local registry = package.loaded["straps.registry"]
-    registry.get = function(name) if name == "tool.run_tests" then return { scope = 0 } elseif name == "tool.other_tool" then return nil end return { source = "return function() end" } end
-    local typesafe = registry.call
-    registry.call = function(name, ...) if name == "fn.capability" then return "define" end return typesafe(name, ...) end
-    best.verdict("registry_define", define(), ctx, cfg)
+    helpers.handlers.capability = function() return "define" end
+    local own = session()
+    session_tool("tool.run_tests", own)
+    local function verdict(input, bufnr)
+      return in_scope(bufnr, function() return best.verdict("registry_define", input, { bufnr = bufnr, await = function() end }, cfg) end)
+    end
+    verdict(define(), own)
     assert.equals("fn.typesafe", calls[1].name)
     assert.is_nil(calls[1].payload.questions.user_requested)
     assert.is_table(calls[1].payload.questions.effect_protection_weakened)
-    best.verdict("registry_define", define({ name = "tool.other_tool" }), { bufnr = 9, await = function() end }, cfg)
+    verdict(define({ name = "tool.other_tool" }), session())
     assert.is_nil(calls[2].payload.questions.user_requested)
-    registry.get = function(name) if name == "tool.run_tests" then return { scope = 4 } end return { source = "x" } end
-    assert.equals("ask", (best.verdict("registry_define", define(), ctx, cfg)))
+    assert.equals("ask", (verdict(define(), session(own))))
     assert.equals(2, #calls)
   end)
   it("does not run the battery for other tools", function()
     best.verdict("bash", { command = "true" }, ctx, cfg)
     for _, call in ipairs(calls) do assert.is_nil(call.route) end
     assert.is_nil(calls[1].payload.questions.kind)
+    assert.equals("fn.typesafe", calls[1].name)
   end)
 end)
 
 describe("registry and startup code under auto", function()
   local cfgdir = vim.fn.stdpath("config")
-  before_each(function()
-    package.loaded["straps.registry"] = {
-      get = function() return nil end,
-      call = function(name, tool) if name == "fn.capability" then return tool == "read_file" and "read" or "edit" end end,
-      try_call = function() return "edit" end,
-    }
-  end)
+  local categories = { read_file = "read", write_file = "edit", edit_file = "edit", move = "edit" }
+  before_each(function() helpers.handlers.capability = function(name) return categories[name] end end)
   it("requires a captured builtin before suppressing a literal keyword match", function()
     local input = { code = "return 'registry define 42'" }
     local reason = "this Lua code defines or removes registry entries outside registry_define"

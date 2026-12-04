@@ -1,6 +1,4 @@
-local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
-local core = vim.fn.fnamemodify(os.getenv("STRAPS_ROOT") or "../straps", ":p")
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. core .. "/lua/?.lua;" .. core .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
 local plugin, registry
 local checks = 0
 local function expect(actual, expected)
@@ -13,7 +11,11 @@ local function options()
     operator_scope = "Read and edit this local project", prohibitions = { "Do not publish" } } }
 end
 before_each(function()
-  for _, name in ipairs({ "straps_classifier", "straps_classifier.entries", "straps.registry" }) do package.loaded[name] = nil end
+  for name in pairs(package.loaded) do
+    if name == "straps" or name:match("^straps%.") or name:match("^straps_classifier") then package.loaded[name] = nil end
+  end
+  helpers.setup()
+  helpers.curl.reset()
   registry = require("straps.registry")
   plugin = require("straps_classifier")
 end)
@@ -104,17 +106,9 @@ it("forces one TypeSafe attempt regardless of legacy retry option", function()
   opts.retry = 8
   plugin.setup(opts)
   registry.define({ name = "fn.typesafe_api_key", kind = "fn", source = "return function() return 'fake' end" })
-  local calls, system = 0, vim.system
-  vim.system = function(_, _, done)
-    calls = calls + 1
-    done({ code = 0, stdout = "unavailable\n529", stderr = "" })
-    return { kill = function() end }
-  end
-  local ok, answer = pcall(registry.call, "fn.typesafe", { questions = {} }, {
-    await = function(start) local out; start(function(value) out = value end); return out end,
-  })
-  vim.system = system
+  helpers.curl.respond_static({ stdout = "unavailable\n529" })
+  local ok, answer = pcall(registry.call, "fn.typesafe", { questions = {} }, { await = helpers.await })
   expect(ok, true)
   expect(answer, nil)
-  expect(calls, 1)
+  expect(#helpers.curl.requests(), 1)
 end)

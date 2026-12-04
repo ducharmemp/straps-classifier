@@ -1,9 +1,6 @@
-local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
-local core = vim.fn.fnamemodify(os.getenv("STRAPS_ROOT") or "../straps", ":p")
-vim.opt.rtp:prepend(core)
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. core .. "/lua/?.lua;" .. core .. "/lua/?/init.lua;" .. package.path
-local straps = require("straps").setup({})
-straps.config.session_dir = vim.fn.tempname()
+local helpers = require("tests.helpers")
+local core = helpers.straps_root
+local straps = helpers.setup()
 local registry = require("straps.registry")
 local state = require("straps.state")
 local entries = require("straps_classifier.entries")
@@ -129,9 +126,9 @@ it("rejects definition changes during awaited classification", function()
 end)
 it("rejects directory changes during awaited classification", function()
   local cwd = vim.fn.getcwd()
+  finally(function() vim.cmd("cd " .. vim.fn.fnameescape(cwd)) end)
   fixture.mutate = function() vim.cmd("cd " .. vim.fn.fnameescape(core)) end
   local ok, reason = invoke()
-  vim.cmd("cd " .. vim.fn.fnameescape(cwd))
   expect(ok, false)
   expect(tostring(reason):find("execution directory changed", 1, true) ~= nil, true)
   expect(fixture.bodies, 0)
@@ -229,75 +226,71 @@ describe("auto objections", function()
     expect(fixture.asked, 1)
     expect(fixture.bodies, 0)
   end)
-  it("prompts with the objection and only yes or no", function()
+  local function dialog(answer, fn)
+    local confirm, seen = vim.fn.confirm, nil
+    vim.fn.confirm = function(message, choices, default)
+      seen = { message = message, choices = choices, default = default }
+      return answer(message)
+    end
+    local ok, a, b = pcall(fn)
+    vim.fn.confirm = confirm
+    assert(ok, a)
+    return seen, a, b
+  end
+  it("files the dialog as a permission wait of the calling session", function()
     entries.ask_override = original_override
-    local dock = require("straps.dock")
-    local saved = dock.confirm
-    local seen
-    dock.confirm = function(_, _, spec) seen = spec; return 1 end
-    local approved, approved_failed = entries.ask_override("bash", { command = "git push" }, context(buf), "the user did not ask")
-    dock.confirm = function() return 2 end
-    local declined, declined_failed = entries.ask_override("bash", { command = "git push" }, context(buf), "x")
-    dock.confirm = function() error("ui gone") end
-    local failed, failed_failed = entries.ask_override("bash", { command = "git push" }, context(buf), "x")
-    dock.confirm = saved
+    local attention = require("straps.attention")
+    local ctx = context(buf)
+    local run = { ctx = ctx }
+    attention.start(buf, run)
+    finally(function() attention.finish(buf, run, "ok") end)
+    local during
+    dialog(function() during = attention.permission_wait(buf); return 2 end, function()
+      return entries.ask_override("bash", { command = "git push" }, ctx, "x")
+    end)
+    expect(during, true)
+    expect(attention.permission_wait(buf), false)
+  end)
+  it("asks a confirm dialog with the objection, yes or no, and a default of no", function()
+    entries.ask_override = original_override
+    local seen, approved, approved_failed = dialog(function() return 1 end, function()
+      return entries.ask_override("bash", { command = "git push" }, context(buf), "the user did not ask")
+    end)
+    local _, declined, declined_failed = dialog(function() return 2 end, function()
+      return entries.ask_override("bash", { command = "git push" }, context(buf), "x")
+    end)
+    local _, failed, failed_failed = dialog(function() error("ui gone") end, function()
+      return entries.ask_override("bash", { command = "git push" }, context(buf), "x")
+    end)
     expect(approved, true)
     expect(declined, false)
     expect(failed, false)
     expect({ approved_failed, declined_failed, failed_failed }, { false, false, true })
-    expect(seen.preview:find("classifier objection: the user did not ask", 1, true) ~= nil, true)
-    expect(seen.preview:find("git push", 1, true) ~= nil, true)
-    expect(vim.tbl_map(function(c) return c.label end, seen.choices), { "yes", "no" })
-    expect(seen.grants, nil)
-    expect(seen.fields, nil)
-  end)
-  it("falls back to a confirm dialog whose default is no, and files the prompt under the calling session", function()
-    entries.ask_override = original_override
-    local dock, attention = require("straps.dock"), require("straps.attention")
-    local saved_dock, saved_prompt = dock.confirm, attention.prompt
-    local child = vim.api.nvim_create_buf(false, true)
-    buffers[#buffers + 1] = child
-    vim.b[child].straps_parent = buf
-    local seen_ctx, args
-    dock.confirm = function(ctx, present) seen_ctx = ctx; return present() end
-    attention.prompt = function(...) args = { ... }; return 2 end
-    local child_ctx = context(child)
-    local result = entries.ask_override("bash", { command = "git push" }, child_ctx, "objection")
-    dock.confirm, attention.prompt = saved_dock, saved_prompt
-    expect(result, false)
-    expect(seen_ctx, child_ctx)
-    expect(args[2], "permission")
-    expect(args[3], vim.fn.confirm)
-    expect(args[5], "&Yes\n&No")
-    expect(args[6], 2)
-    expect(args[4]:find("classifier objected to bash", 1, true) ~= nil, true)
+    expect(seen.message:find("classifier objected to bash", 1, true) ~= nil, true)
+    expect(seen.message:find("classifier objection: the user did not ask", 1, true) ~= nil, true)
+    expect(seen.message:find("git push", 1, true) ~= nil, true)
+    expect({ seen.choices, seen.default }, { "&Yes\n&No", 2 })
   end)
   it("shows an input under the preview limit whole", function()
     entries.ask_override = original_override
-    local dock = require("straps.dock")
-    local saved = dock.confirm
-    local seen
-    dock.confirm = function(_, _, spec) seen = spec; return 2 end
     local short = "echo " .. string.rep("a", 7000)
-    entries.ask_override("bash", { command = short }, context(buf), "x")
-    dock.confirm = saved
-    expect(seen.preview:find("bytes not shown", 1, true), nil)
-    expect(seen.preview:find(short, 1, true) ~= nil, true)
+    local seen = dialog(function() return 2 end, function()
+      return entries.ask_override("bash", { command = short }, context(buf), "x")
+    end)
+    expect(seen.message:find("bytes not shown", 1, true), nil)
+    expect(seen.message:find(short, 1, true) ~= nil, true)
   end)
   it("keeps the dangerous tail of a long input in the prompt", function()
     entries.ask_override = original_override
-    local dock = require("straps.dock")
-    local saved = dock.confirm
-    local seen
-    dock.confirm = function(_, _, spec) seen = spec; return 2 end
     local command = "echo " .. string.rep(" ", 10000) .. "; rm -rf ~/important"
-    entries.ask_override("bash", { command = command }, context(buf), "x")
-    dock.confirm = saved
+    local seen = dialog(function() return 2 end, function()
+      return entries.ask_override("bash", { command = command }, context(buf), "x")
+    end)
     local shown = #vim.inspect({ command = command })
-    expect(seen.preview:find("rm -rf ~/important", 1, true) ~= nil, true)
-    expect(seen.preview:find(("[input is %d bytes; showing the first and last 4000]"):format(shown), 1, true) ~= nil, true)
-    expect(seen.preview:find(("[... %d bytes not shown ...]"):format(shown - 8000), 1, true) ~= nil, true)
-    expect(#seen.preview < 8300, true)
+    expect(seen.message:find("rm -rf ~/important", 1, true) ~= nil, true)
+    expect(seen.message:find(("[input is %d bytes; showing the first and last 4000]"):format(shown), 1, true) ~= nil, true)
+    expect(seen.message:find(("[... %d bytes not shown ...]"):format(shown - 8000), 1, true) ~= nil, true)
+    expect(#seen.message < 8400, true)
   end)
 end)
 

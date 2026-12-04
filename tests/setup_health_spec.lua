@@ -1,4 +1,5 @@
-package.path = './lua/?.lua;./lua/?/init.lua;' .. package.path
+local helpers = require('tests.helpers')
+helpers.setup()
 local plugin = require('straps_classifier')
 
 it('rejects invalid setup before changing config or installing guards', function()
@@ -16,21 +17,25 @@ describe('always_deny_patterns setup validation', function()
 
   before_each(function()
     saved = {}
-    for _, name in ipairs({ 'straps_classifier', 'straps_classifier.entries', 'straps.registry' }) do
+    for _, name in ipairs({ 'straps_classifier', 'straps_classifier.entries' }) do
       saved[name] = package.loaded[name]
     end
     registrations = 0
-    package.loaded['straps.registry'] = { guards_frozen = function() return false end }
-    package.loaded['straps_classifier.entries'] = {
-      register = function() registrations = registrations + 1 end,
-      register_guard = function() registrations = registrations + 1 end,
-    }
+    package.loaded['straps_classifier.entries'] = nil
+    local entries = require('straps_classifier.entries')
+    for _, member in ipairs({ 'register', 'register_guard' }) do
+      local real = entries[member]
+      entries[member] = function(...)
+        registrations = registrations + 1
+        return real(...)
+      end
+    end
     package.loaded['straps_classifier'] = nil
     current = require('straps_classifier')
   end)
 
   after_each(function()
-    for _, name in ipairs({ 'straps_classifier', 'straps_classifier.entries', 'straps.registry' }) do
+    for _, name in ipairs({ 'straps_classifier', 'straps_classifier.entries' }) do
       package.loaded[name] = saved[name]
     end
   end)
@@ -100,6 +105,7 @@ end)
 
 it('health reports missing setup and key without installing guards', function()
   local health, status, audit = vim.health, plugin.status, package.loaded['straps_classifier.audit']
+  finally(function() vim.health, plugin.status, package.loaded['straps_classifier.audit'] = health, status, audit end)
   local reports = {}
   vim.health = setmetatable({}, { __index = function(_, key) return function(msg) reports[#reports + 1] = key .. ':' .. msg end end })
   plugin.status = function() return { setup_ran = false, installed = false, api_key = false, api_key_error = 'missing' } end
@@ -107,5 +113,4 @@ it('health reports missing setup and key without installing guards', function()
   require('straps_classifier.health').check()
   assert.is_truthy(table.concat(reports):find('error:setup() has not run', 1, true))
   assert.is_truthy(table.concat(reports):find('warn:no key', 1, true))
-  vim.health, plugin.status, package.loaded['straps_classifier.audit'] = health, status, audit
 end)

@@ -1,8 +1,5 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-local core = vim.fn.fnamemodify(os.getenv("STRAPS_ROOT") or "../straps", ":p")
-package.path = root .. "/lua/?.lua;" .. core .. "/lua/?.lua;" .. package.path
-vim.opt.rtp:prepend(core)
+local helpers = require("tests.helpers")
+helpers.setup()
 local request = require("straps_classifier.request")
 local function fixture()
   local identity = {}
@@ -33,14 +30,17 @@ it("captures private factories during setup and checks config after setup", func
   local factory
   assert.is_true(request.install(function(value) factory = value end))
   local registry = require("straps.registry")
-  local original = registry.trusted_setup_allowed
-  registry.trusted_setup_allowed = function() return false end
+  local session = vim.api.nvim_create_buf(false, true)
+  finally(function() pcall(vim.api.nvim_buf_delete, session, { force = true }) end)
+  registry.ensure_scope(session)
+  assert.is_false(registry.trusted_setup_allowed())
   local config = fixture()
   local public = request.new(config)
   local private = factory(config)
   config.disclosure.approved = false
   local denied = factory(config)
-  registry.trusted_setup_allowed = original
+  vim.api.nvim_buf_delete(session, { force = true })
+  assert.is_true(registry.trusted_setup_allowed())
   assert.is_nil(public)
   assert.is_function(private)
   assert.is_nil(denied)

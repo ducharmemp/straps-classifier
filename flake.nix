@@ -107,26 +107,13 @@
           name = "straps-classifier-tests";
           src = self;
           nativeBuildInputs = [
-            pkgs.neovim pkgs.curl
+            pkgs.neovim pkgs.git pkgs.jujutsu pkgs.coreutils
             pkgs.luajitPackages.busted pkgs.luajitPackages.nlua
           ];
           dontBuild = true;
           doCheck = true;
           checkPhase = ''
-            export HOME=$TMPDIR
-            export XDG_DATA_HOME=$TMPDIR/data XDG_STATE_HOME=$TMPDIR/state XDG_CACHE_HOME=$TMPDIR/cache
-            # The integration tests need a straps checkout on the rtp; take it
-            # from the flake input rather than the ../straps default.
-            export STRAPS_ROOT=${straps}
-            # live_spec.lua is the only networked test and is pending without a
-            # key, which is what it should do in a sandboxed build. One busted
-            # process per spec: the specs share the registry singleton.
-            fail=0
-            for t in tests/*_spec.lua; do
-              echo "== $t"
-              busted "$t" || fail=1
-            done
-            [ "$fail" = 0 ]
+            ${if pkgs.stdenv.hostPlatform.isLinux then "CLASSIFIER_TEST_NO_NETWORK=1" else "CLASSIFIER_TEST_UNSANDBOXED=1"} STRAPS_ROOT=${straps} bash tests/run.sh
           '';
           installPhase = "touch $out";
         };
@@ -135,7 +122,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [
-            pkgs.neovim pkgs.curl
+            pkgs.neovim pkgs.curl pkgs.bubblewrap pkgs.bash pkgs.coreutils pkgs.git pkgs.jujutsu
             pkgs.luajitPackages.busted pkgs.luajitPackages.nlua
           ];
           shellHook = ''

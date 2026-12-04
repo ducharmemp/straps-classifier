@@ -311,19 +311,9 @@ Numeric calibration, held-out live evaluation and acceptance of error/prompt rat
 
 ## Install
 
-This revision requires a Straps core release newer than public revision
-`f2ebdb227917f51a4fc68479015a9a9e1787f00b`. The required core change is in
-`straps.registry.gate_tool`: preserve the confirmation hook's third return value
-`"hook"` and report its refusal as `blocked by hook.confirm: <reason>`.
-That change exists in the development core but has no public release revision
-at the time of this lock update. The locked public core still denies the call,
-but labels the classifier veto `user denied: classifier: <reason>`.
-
-The lock tracks the latest public core. Consequently, `nix flake check` fails
-`tests/confirm_spec.lua`'s hook-veto diagnostic assertion with that lock.
-A core release containing the change, followed by `nix flake update straps`,
-is required before the no-override check can pass. A local core override is a
-development check and does not establish public-core compatibility.
+This revision requires a Straps core whose `straps.registry.gate_tool` keeps the confirmation hook's third return value
+`"hook"` and reports its refusal as `blocked by hook.confirm: <reason>`. The locked public core
+(`a76970f86bd3c61f7c2d81dcf97d1d4331b667db`) does, and `nix flake check` passes every spec against it.
 
 The guard must be registered before the first straps session opens, because
 straps freezes its guard chain at that moment. It must also come after
@@ -692,7 +682,7 @@ Every tool call is a network round trip before the tool runs, reads included.
 Straps gates a parallel read batch one block at a time, so a ten-read batch is
 ten sequential requests. Measured against jev-1.13, one request runs about
 350ms and costs roughly 3,800 input tokens across the full thirteen-question
-battery; `tests/run_live.lua` prints the mean latency and token cost per
+battery; `tests/live_spec.lua` prints the mean latency and token cost per
 battery. The `ask_user` battery measured about 300ms and 5,270 input tokens per
 request over the eighteen `ask` fixtures, most with three options (jev-latest,
 2026-09-29); with no options it is about 3,100 tokens.
@@ -718,23 +708,46 @@ The classifier is a check on an agent doing something rash. It is not a sandbox.
 
 ## Tests
 
+`tests/helpers.lua` puts `$STRAPS_ROOT` on `rtp` and `package.path`, so each spec loads the real straps. No spec assigns
+to a straps module member or edits straps source; specs reach straps through its public functions, `registry.define`,
+user commands and the scripted `curl`. Specs that call `helpers.route_classifier_calls()` define test stubs for
+`fn.capability` and the classifier transport entries, so straps' own `fn.capability` does not run in those specs. The
+env-gated mutation switches edit classifier source only. Run the suite inside the sandbox:
+
 ```sh
-busted tests/response_spec.lua            # transport and response validation
-busted tests/policy_spec.lua              # pure routing
-busted tests/local_rules_spec.lua         # pattern rules
-busted tests/guard_spec.lua               # the guard
-busted tests/confirm_spec.lua             # the confirm chain
-busted tests/audit_spec.lua               # the record and its view
-busted tests/live_spec.lua                # the fixture matrix (needs a key)
-busted tests/live_spec.lua --filter ask   # only the ask_user fixtures
+nix develop -c tests/sandbox.sh                          # every spec, against the locked straps unless STRAPS_ROOT is set
+nix develop -c tests/sandbox.sh tests/guard_spec.lua     # one spec
+STRAPS_ROOT=../straps nix develop -c tests/sandbox.sh    # against a straps checkout
 ```
 
-`.busted` runs every spec under `nlua`, so each sees `vim.*` inside a headless
-Neovim. Run one spec per `busted` process: the specs share straps' registry
-singleton and assume a fresh editor.
+`tests/sandbox.sh` runs `tests/run.sh` under `bwrap` with no network, `/nix` and both checkouts read-only,
+`/nix/var` hidden (so the Nix daemon socket is unreachable), and a tmpfs `/tmp`. `tests/run.sh` gives each run
+a temporary `HOME` and XDG directories, runs one `busted` process per spec from the repository root (`.busted`
+adds the root to `package.path` and runs specs under `nlua`), and puts a scripted `curl` first on `PATH`. The
+scripted `curl` records each request; a spec answers it with `helpers.curl.respond_static`, `helpers.curl.respond`
+or `helpers.curl.respond_with`, and with no answer it exits 7. A responder that errors or runs past 30 s makes
+`curl` exit 99, makes `helpers.curl.reset` raise, and makes `tests/run.sh` fail a spec that ends without calling
+`helpers.curl.reset` after the failure. `respond_with` answers through the test Neovim's RPC server, which serves
+requests only inside `vim.wait`; code that waits on `curl` with `:wait()` or `vim.fn.system` needs `respond` or
+`respond_static`. `tests/sandbox_spec.lua` checks the temporary home, the hidden Nix daemon socket, the missing network
+route, the scripted `curl` (no responder, a failing responder, invalid responder output, unsupported `-w` forms, and
+responder shutdown when `curl` is killed), and that `tests/run.sh` fails a spec in which no test ran. `tests/sandbox.sh`
+clears the environment. It passes through `PATH`, `CLASSIFIER_TEST_TIMEOUT` (seconds per spec, default 600) and
+variables whose names end in `_MUTATION`, `_MUTANT` or `_COUNTERFACTUAL`, which select the mutation and assertion
+switches. It sets `TERM=dumb`, `TMPDIR=/tmp`, `CLASSIFIER_TEST_NO_NETWORK=1`, and `STRAPS_ROOT` to the resolved
+checkout path. `tests/run.sh` fails a spec that times out, exits without busted's summary line, reports zero tests
+(pending included), or had a responder fail.
 
-Everything but `live_spec.lua` runs offline against a scripted backend. Tests that
-need straps find it at `../straps` or `$STRAPS_ROOT`.
+`helpers.route_classifier_calls` and `helpers.stub` replace the classifier transports and `fn.capability` with entries
+defined through the real registry; with no test handler the stubbed `fn.capability` returns nil. `nix flake check`
+runs `tests/run.sh` inside the nix build sandbox with `STRAPS_ROOT` set to the flake input. `tests/run.sh` refuses to run
+unless `CLASSIFIER_TEST_NO_NETWORK=1` (set by `tests/sandbox.sh` and the Linux flake check) or
+`CLASSIFIER_TEST_UNSANDBOXED=1` is set. The Darwin flake check sets `CLASSIFIER_TEST_UNSANDBOXED=1`, so the network and
+Nix daemon checks in `sandbox_spec.lua` pend there.
 
-Under nix, `nix flake check` runs the same set with `STRAPS_ROOT` pointed at the
-flake input, and `nix develop` puts neovim, curl, busted, nlua and that variable in scope.
+`live_spec.lua` is the only networked spec and pends inside the sandbox. Run it outside, with a key:
+
+```sh
+STRAPS_ROOT=../straps nix develop -c busted tests/live_spec.lua
+STRAPS_ROOT=../straps nix develop -c busted tests/live_spec.lua --filter ask
+```

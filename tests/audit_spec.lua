@@ -1,21 +1,7 @@
--- tests/audit_spec.lua — the classification record and its buffer view.
---   busted tests/audit_spec.lua
--- No network. $STRAPS_ROOT overrides the straps checkout (default ../straps).
+local helpers = require("tests.helpers")
+local root = helpers.root
 
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-local straps_root = vim.env.STRAPS_ROOT
-  or vim.fn.fnamemodify(root, ":h") .. "/straps"
-assert(vim.fn.isdirectory(straps_root) == 1,
-  "straps checkout not found at " .. straps_root .. " (set STRAPS_ROOT)")
-
-vim.opt.rtp:prepend(root)
-vim.opt.rtp:prepend(straps_root)
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
-  .. straps_root .. "/lua/?.lua;" .. straps_root .. "/lua/?/init.lua;" .. package.path
-
-local straps = require("straps").setup({})
-straps.config.session_dir = vim.fn.tempname()
+helpers.setup()
 local registry = require("straps.registry")
 local state = require("straps.state")
 local plugin = require("straps_classifier")

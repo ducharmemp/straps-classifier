@@ -1,4 +1,5 @@
-package.path = './lua/?.lua;./lua/?/init.lua;' .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
 local health, plugin, audit = vim.health, package.loaded.straps_classifier, package.loaded['straps_classifier.audit']
 local status, reports
 before_each(function()

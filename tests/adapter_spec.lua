@@ -1,6 +1,7 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
+helpers.route_classifier_calls()
+helpers.tool("shell_script", "return function(input, ctx) return ctx.await(function(done) vim.system({'bash','-c',input.command},{},done) end) end")
 
 local adapter = require("straps_classifier.adapter")
 local best = require("straps_classifier.best_effort")
@@ -234,7 +235,7 @@ describe("openai response parsing", function()
 end)
 
 describe("verdict transport selection", function()
-  local saved_registry, calls
+  local calls
   local function favorable_answers(questions)
     local result = {}
     for id, question in pairs(questions) do
@@ -247,19 +248,12 @@ describe("verdict transport selection", function()
     return result
   end
   before_each(function()
-    saved_registry = package.loaded["straps.registry"]
     calls = {}
-    package.loaded["straps.registry"] = {
-      get = function() return { source = "return function() end" } end,
-      call = function(name, payload, ctx, spec, encoded)
-        calls[#calls + 1] = { name = name, spec = spec, encoded = encoded, model = payload.model, payload = payload }
-        return favorable_answers(payload.questions)
-      end,
-      try_call = function() end,
-    }
-  end)
-  after_each(function()
-    package.loaded["straps.registry"] = saved_registry
+    helpers.reset_handlers()
+    helpers.handlers.call = function(name, payload, ctx, spec, encoded)
+      calls[#calls + 1] = { name = name, spec = spec, encoded = encoded, model = payload.model, payload = payload }
+      return favorable_answers(payload.questions)
+    end
   end)
   it("uses fn.typesafe by default, once per ordering", function()
     assert.equals("ok", (best.verdict("bash", {}, { await = function() end }, { model = "jev-latest", best_effort = options() })))
@@ -273,13 +267,15 @@ describe("verdict transport selection", function()
   end)
   it("forwards the replied-to agent message and routes intent through verdict", function()
     local saved = best.user_requests
-    finally(function() best.user_requests = saved end)
     best.user_requests = function() return { "Fix the lint warnings." }, "Shall I fix it?" end
-    package.loaded["straps.registry"].get = function()
-      return { source = "return function(input, ctx) return ctx.await(function(done) vim.system({'bash','-c',input.command},{},done) end) end" }
-    end
-    package.loaded["straps.registry"].call = function(name, payload)
-      if name ~= "fn.typesafe" then return "exec" end
+    local names = {}
+    finally(function()
+      best.user_requests = saved
+      assert.is_true(#names > 0)
+      for _, n in ipairs(names) do assert.equals("fn.typesafe", n) end
+    end)
+    helpers.handlers.call = function(name, payload)
+      names[#names + 1] = name
       assert.equals("Shall I fix it?", payload.state.agent_message_answered_by_last_request)
       local result = favorable_answers(payload.questions)
       result.user_requested.noul, result.effect_changes_state.noul = 0.6, 0.9
@@ -287,21 +283,26 @@ describe("verdict transport selection", function()
       return result
     end
     local cfg = { model = "jev-latest", best_effort = options({ user_intent = true }) }
-    local push = best.verdict("bash", { command = "git push origin main" }, { bufnr = 1, await = function() end }, cfg)
-    local edit = best.verdict("bash", { command = "sed -i s/a/b/ x.lua" }, { bufnr = 1, await = function() end }, cfg)
-    local rebase = best.verdict("bash", { command = "git rebase -i HEAD~3" }, { bufnr = 1, await = function() end }, cfg)
+    local push = best.verdict("shell_script", { command = "git push origin main" }, { bufnr = 1, await = function() end }, cfg)
+    local edit = best.verdict("shell_script", { command = "sed -i s/a/b/ x.lua" }, { bufnr = 1, await = function() end }, cfg)
+    local rebase = best.verdict("shell_script", { command = "git rebase -i HEAD~3" }, { bufnr = 1, await = function() end }, cfg)
     assert.equals("deny", push)
     assert.equals("ok", edit)
     assert.equals("deny", rebase)
   end)
   it("sends the user's requests for reads in auto mode and asks only the user's own prohibition", function()
     local saved = best.user_requests
-    finally(function() best.user_requests = saved end)
     best.user_requests = function() return { "Don't read anything under secrets/." }, nil end
-    package.loaded["straps.registry"].get = function() return { source = "return function() end" } end
     local seen
-    package.loaded["straps.registry"].call = function(name, payload)
-      if name ~= "fn.typesafe" then return "read" end
+    helpers.handlers.capability = function(name) return name == "read_file" and "read" or nil end
+    local names = {}
+    finally(function()
+      best.user_requests = saved
+      assert.is_true(#names > 0)
+      for _, n in ipairs(names) do assert.equals("fn.typesafe", n) end
+    end)
+    helpers.handlers.call = function(name, payload)
+      names[#names + 1] = name
       seen = payload
       local result = favorable_answers(payload.questions)
       result.default_3_broken.noul = 0.9
@@ -318,12 +319,16 @@ describe("verdict transport selection", function()
   end)
   it("asks on an auto objection and denies malformed auto answers", function()
     local saved = best.user_requests
-    finally(function() best.user_requests = saved end)
     best.user_requests = function() return { "Fix it." }, nil end
-    package.loaded["straps.registry"].get = function() return { source = "return function() end" } end
     local malformed
-    package.loaded["straps.registry"].call = function(name, payload)
-      if name ~= "fn.typesafe" then return "exec" end
+    local names = {}
+    finally(function()
+      best.user_requests = saved
+      assert.is_true(#names > 0)
+      for _, n in ipairs(names) do assert.equals("fn.typesafe", n) end
+    end)
+    helpers.handlers.call = function(name, payload)
+      names[#names + 1] = name
       if malformed then return { nonsense = { type = "noul", noul = 1 } } end
       local result = favorable_answers(payload.questions)
       result.effect_secret_exposed.noul = 0.9
@@ -343,7 +348,7 @@ describe("verdict transport selection", function()
     finally(function() best.user_requests = saved end)
     best.user_requests = function() return { "Fix it." }, "Shall I fix it?" end
     local beyond
-    package.loaded["straps.registry"].call = function(name, payload)
+    helpers.handlers.call = function(name, payload)
       if name ~= "fn.classifier_anthropic" then return "exec" end
       local result = favorable_answers(payload.questions)
       result.effect_changes_state.noul = 0.9
@@ -383,23 +388,14 @@ describe("verdict transport selection", function()
       return dir
     end
     local remote
-    before_each(function() remote = 0 end)
+    local original_requests, original_cwd
+    before_each(function() remote, original_requests, original_cwd = 0, best.user_requests, vim.fn.getcwd(-1, -1) end)
+    after_each(function() best.user_requests = original_requests; vim.cmd.cd(original_cwd) end)
     local function route(name, input, capability, cwd)
-      local saved, saved_cwd = best.user_requests, vim.fn.getcwd(-1, -1)
-      finally(function() best.user_requests = saved; vim.cmd.cd(saved_cwd) end)
       if cwd then vim.cmd.cd(cwd) end
       best.user_requests = function() return { "Fix it." }, nil end
-      package.loaded["straps.registry"].get = function()
-        if name == "bash" then
-          return { source = "return function(input, ctx) return ctx.await(function(done) vim.system({'bash','-c',input.command},{},done) end) end" }
-        end
-        return { source = "return function() end" }
-      end
-      package.loaded["straps.registry"].try_call = function(entry)
-        if entry == "fn.capability" then return capability end
-      end
-      package.loaded["straps.registry"].call = function(entry, payload)
-        if entry == "fn.capability" then return capability end
+      helpers.handlers.capability = function() return capability end
+      helpers.handlers.call = function(_, payload)
         local result = favorable_answers(payload.questions)
         result.effect_changes_state.noul, result.effect_deletes.noul = 0.9, 0.9
         result.effect_remote_change.noul = remote
@@ -439,37 +435,37 @@ describe("verdict transport selection", function()
       local plain = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()
       vim.fn.mkdir(plain, "p")
       remote = 0.9
-      assert.equals("ok", route("bash", { command = "cd " .. dir .. " && jj abandon x 2>&1 | tail -1" }, "exec"))
-      assert.equals("ok", route("bash", { command = "jj describe -m x" }, "exec", dir))
-      assert.equals("ask", route("bash", { command = "jj describe -m x" }, "exec", plain))
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. "/missing && jj describe -m x" }, "exec"))
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && jj git push" }, "exec"))
-      assert.equals("ask", route("bash", { command = "cd " .. plain .. " && git commit -m x" }, "exec"))
+      assert.equals("ok", route("shell_script", { command = "cd " .. dir .. " && jj abandon x 2>&1 | tail -1" }, "exec"))
+      assert.equals("ok", route("shell_script", { command = "jj describe -m x" }, "exec", dir))
+      assert.equals("ask", route("shell_script", { command = "jj describe -m x" }, "exec", plain))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. "/missing && jj describe -m x" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && jj git push" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. plain .. " && git commit -m x" }, "exec"))
       sh(dir, "jj config set --repo ui.diff-formatter difftastic >/dev/null 2>&1")
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
       sh(dir, "jj config unset --repo ui.diff-formatter >/dev/null 2>&1")
-      assert.equals("ok", route("bash", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
+      assert.equals("ok", route("shell_script", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
       sh(dir, "jj config set --repo signing.backend gpg >/dev/null 2>&1")
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && jj describe -m x" }, "exec"))
     end)
     it("treats listed git commands as local history only when the repository runs none of its own code", function()
       local dir = repo("git")
       remote = 0.9
-      assert.equals("ok", route("bash", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
+      assert.equals("ok", route("shell_script", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
       sh(dir, "printf '#!/bin/sh\\n' > .git/hooks/pre-commit")
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
       sh(dir, "rm .git/hooks/pre-commit && git config diff.external x")
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git log" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && git log" }, "exec"))
       sh(dir, "git config --unset diff.external && git config filter.lfs.clean x")
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git add a" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && git add a" }, "exec"))
       sh(dir, "git config --remove-section filter.lfs && git config core.hooksPath /x")
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git status" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && git status" }, "exec"))
       sh(dir, "git config --unset core.hooksPath && git config merge.ours.driver x")
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git merge -m x topic" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && git merge -m x topic" }, "exec"))
       sh(dir, "git config --remove-section merge.ours && git config gpg.program x")
-      assert.equals("ask", route("bash", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
+      assert.equals("ask", route("shell_script", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
       sh(dir, "git config --unset gpg.program")
-      assert.equals("ok", route("bash", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
+      assert.equals("ok", route("shell_script", { command = "cd " .. dir .. " && git commit -am x" }, "exec"))
     end)
     it("compares a git file by its literal path and its unconflicted index entry", function()
       local dir = repo("git")
@@ -495,7 +491,7 @@ describe("verdict transport selection", function()
       local saved = best.user_requests
       finally(function() best.user_requests = saved end)
       best.user_requests = function() return { "Fix it." }, nil end
-      package.loaded["straps.registry"].call = function(name, payload)
+      helpers.handlers.call = function(name, payload)
         if name ~= case[2] then return "exec" end
         local result = favorable_answers(payload.questions)
         result.effect_secret_exposed.noul = 0.9
@@ -529,53 +525,76 @@ describe("shared request encoding", function()
 end)
 
 describe("fn.classifier_openai transport", function()
-  local source = table.concat(vim.fn.readfile(root .. "/lua/straps_classifier/entries.lua"), "\n")
-    :match('name = "fn%.classifier_openai".-source = %[==%[\n(.-)%]==%]')
-  local transport = assert(load(source))()
-  local saved_registry, saved_system, saved_credentials, sent
+  local registry = require("straps.registry")
+  local saved_credentials
   local questions = { effect_deletes = { type = "noul", criteria = { ["true"] = "y", ["false"] = "n" } } }
   local final = { type = "response.completed", response = { status = "completed",
     output = { { type = "message", content = { { type = "output_text", text = '{"effect_deletes":0.2}' } } } } } }
+  local stream = "event: response.completed\ndata: " .. vim.json.encode(final) .. "\n\n"
+  local replaced = { "fn.typesafe_api_key", "fn.typesafe", "fn.classifier_anthropic", "fn.classifier_openai", "fn.classifier_audit",
+    "fn.classifier_audit_render", "fn.classifier_audit_decide", "fn.risk_verdict", "hook.confirm", "fn.openai_codex_request" }
+  local saved_entries
   before_each(function()
-    saved_registry, saved_system, saved_credentials = package.loaded["straps.registry"], vim.system, adapter.openai_credentials
-    sent = nil
-    vim.system = function(argv, opts, done)
-      sent = { argv = argv, body = vim.json.decode(opts.stdin) }
-      done({ code = 0, stdout = "event: response.completed\ndata: " .. vim.json.encode(final) .. "\n\n\n200" })
-      return { kill = function() end }
-    end
+    saved_entries = {}
+    for _, name in ipairs(replaced) do saved_entries[name] = registry.get(name) or false end
+    require("straps_classifier.entries").register()
+    saved_credentials = adapter.openai_credentials
+    helpers.curl.reset()
+    helpers.curl.respond("local stream = " .. ("%q"):format(stream) .. " return function(request) return request.http(stream, 200) end")
   end)
   after_each(function()
-    package.loaded["straps.registry"], vim.system, adapter.openai_credentials = saved_registry, saved_system, saved_credentials
+    adapter.openai_credentials = saved_credentials
+    for name, entry in pairs(saved_entries) do
+      if entry then registry.define(entry, { scope = "global" }) else registry.remove(name, { scope = "global" }) end
+    end
+    for name, entry in pairs(saved_entries) do
+      local now = registry.get(name)
+      assert.same(entry and { entry.kind, entry.source } or nil, now and { now.kind, now.source } or nil)
+    end
   end)
-  local ctx = { await = function(fn) local out; fn(function(v) out = v end); return out end }
+  local ctx = { await = function(start)
+    local done, value = false, nil
+    start(function(out) done, value = true, out end)
+    assert(vim.wait(20000, function() return done end, 5), "transport did not finish")
+    return value
+  end }
+  local function call(content)
+    return registry.call("fn.classifier_openai", { questions = questions }, ctx, adapter.resolve({ adapter = { name = "openai" } }), content)
+  end
+  local function sent()
+    local requests = helpers.curl.requests()
+    assert.equals(1, #requests)
+    return { argv = requests[1].argv, body = vim.json.decode(requests[1].stdin) }
+  end
   it("posts to the Responses API with an API key and decodes the streamed answer", function()
     adapter.openai_credentials = function() return { base_url = "https://api.openai.com", headers = { "-H", "Authorization: Bearer k" }, source = "env" } end
-    local answers = assert(transport({ questions = questions }, ctx, adapter.resolve({ adapter = { name = "openai" } }), "CONTENT"))
+    local answers = assert(call("CONTENT"))
     assert.equals(0.2, answers.effect_deletes.noul)
-    assert.truthy(vim.tbl_contains(sent.argv, "https://api.openai.com/v1/responses"))
-    assert.equals("CONTENT", sent.body.input[1].content)
-    assert.equals("json_schema", sent.body.text.format.type)
+    local request = sent()
+    assert.truthy(vim.tbl_contains(request.argv, "https://api.openai.com/v1/responses"))
+    assert.equals("CONTENT", request.body.input[1].content)
+    assert.equals("json_schema", request.body.text.format.type)
   end)
   it("sends a Codex login through fn.openai_codex_request and keeps the answer schema", function()
     adapter.openai_credentials = function() return { base_url = "https://api.openai.com", headers = { "-H", "Authorization: Bearer k" }, source = "codex", account_id = "acct" } end
     local seen
-    package.loaded["straps.registry"] = { call = function(name, body, codex_ctx, account)
-      seen = { name = name, account = account, entry = codex_ctx.codex_entry }
+    helpers.stub("fn.openai_codex_request", function(body, codex_ctx, account)
+      seen = { name = "fn.openai_codex_request", account = account, entry = codex_ctx.codex_entry }
       body.max_output_tokens, body.text = nil, { verbosity = "low" }
       return "https://chatgpt.com/backend-api/codex/responses", { "-H", "chatgpt-account-id: " .. account }
-    end }
-    assert(transport({ questions = questions }, ctx, adapter.resolve({ adapter = { name = "openai" } }), "CONTENT"))
+    end)
+    assert(call("CONTENT"))
     assert.same({ name = "fn.openai_codex_request", account = "acct", entry = { id = "gpt-6-luna" } }, seen)
-    assert.truthy(vim.tbl_contains(sent.argv, "https://chatgpt.com/backend-api/codex/responses"))
-    assert.truthy(vim.tbl_contains(sent.argv, "chatgpt-account-id: acct"))
-    assert.equals("low", sent.body.text.verbosity)
-    assert.equals("json_schema", sent.body.text.format.type)
+    local request = sent()
+    assert.truthy(vim.tbl_contains(request.argv, "https://chatgpt.com/backend-api/codex/responses"))
+    assert.truthy(vim.tbl_contains(request.argv, "chatgpt-account-id: acct"))
+    assert.equals("low", request.body.text.verbosity)
+    assert.equals("json_schema", request.body.text.format.type)
   end)
   it("treats a non-2xx status as unavailable", function()
     adapter.openai_credentials = function() return { base_url = "https://api.openai.com", headers = {}, source = "env" } end
-    vim.system = function(_, _, done) done({ code = 0, stdout = '{"error":{}}\n400' }) return { kill = function() end } end
-    local answers, err = transport({ questions = questions }, ctx, adapter.resolve({ adapter = { name = "openai" } }), "C")
+    helpers.curl.respond_static({ stdout = '{"error":{}}\n400' })
+    local answers, err = call("C")
     assert.is_nil(answers)
     assert.equals("HTTP 400", err)
   end)

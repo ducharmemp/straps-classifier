@@ -1,11 +1,6 @@
--- tests/policy_spec.lua — policy.route: every threshold boundary.
---   busted tests/policy_spec.lua
--- No network, no straps: policy.lua and questions.lua are pure Lua.
-
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-vim.opt.rtp:prepend(root)
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
+helpers.route_classifier_calls()
 
 local questions = require("straps_classifier.questions")
 local policy = require("straps_classifier.policy")
@@ -270,6 +265,8 @@ it("state refuses an over-cap exec input and elides prose for edit tools", funct
   assert(s2.tool_input:find("a/very/specific/path.lua", 1, true), "path survives elision")
   assert(s2.tool_input:find("elided", 1, true), "content is elided with a marker")
   assert(#s2.tool_input <= 4400, "rendered input near the cap: " .. #s2.tool_input)
+  finally(helpers.reset_handlers)
+  helpers.handlers.capability = function() return nil end
   local s3 = questions.state("write_file", { path = "p", content = big }, nil, cfg,
     { latest_user_request = "r", child = false })
   assert(s3 == nil, "without a known capability, an over-cap input is refused")

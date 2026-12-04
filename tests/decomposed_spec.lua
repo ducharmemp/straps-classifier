@@ -1,6 +1,5 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
 
 local best = require("straps_classifier.best_effort")
 local adapter = require("straps_classifier.adapter")
@@ -265,8 +264,6 @@ describe("user requests", function()
     if parent then vim.b[buf].straps_parent = parent end
     return buf
   end
-  local straps_root = os.getenv("STRAPS_ROOT")
-  if straps_root then package.path = straps_root .. "/lua/?.lua;" .. straps_root .. "/lua/?/init.lua;" .. package.path end
   local ok_state = pcall(require, "straps.state")
   it("collects the root session's user messages and skips harness and agent notices", function()
     assert.is_true(ok_state, "straps core must be on the path (set STRAPS_ROOT)")

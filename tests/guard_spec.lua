@@ -1,22 +1,6 @@
--- tests/guard_spec.lua — the guard: where it classifies, where it blocks.
---   busted tests/guard_spec.lua
--- No network: fn.typesafe is replaced with a scripted stub before setup().
--- $STRAPS_ROOT overrides the straps checkout (default ../straps).
+local helpers = require("tests.helpers")
 
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-local straps_root = vim.env.STRAPS_ROOT
-  or vim.fn.fnamemodify(root, ":h") .. "/straps"
-assert(vim.fn.isdirectory(straps_root) == 1,
-  "straps checkout not found at " .. straps_root .. " (set STRAPS_ROOT)")
-
-vim.opt.rtp:prepend(root)
-vim.opt.rtp:prepend(straps_root)
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
-  .. straps_root .. "/lua/?.lua;" .. straps_root .. "/lua/?/init.lua;" .. package.path
-
-local straps = require("straps").setup({})
-straps.config.session_dir = vim.fn.tempname()
+helpers.setup()
 local registry = require("straps.registry")
 local state = require("straps.state")
 
@@ -347,7 +331,7 @@ local function await_ctx(bufnr)
     await = function(start)
       local out, done
       start(function(v) out, done = v, true end)
-      vim.wait(5000, function() return done end, 5)
+      assert(vim.wait(5000, function() return done end, 5), "await did not finish")
       return out
     end,
     on_cancel = function() end,

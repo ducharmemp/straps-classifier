@@ -1,9 +1,6 @@
-local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
-local core = vim.fn.fnamemodify(os.getenv("STRAPS_ROOT") or "../straps", ":p")
-vim.opt.rtp:prepend(core)
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. core .. "/lua/?.lua;" .. core .. "/lua/?/init.lua;" .. package.path
-
-local straps = require("straps").setup({ base_url = "https://anthropic.invalid", openai_base_url = "https://openai.invalid" })
+local helpers = require("tests.helpers")
+local log_path = vim.fn.tempname()
+helpers.setup({ base_url = "https://anthropic.invalid", openai_base_url = "https://openai.invalid", log_file = log_path })
 local registry = require("straps.registry")
 local best_effort = require("straps_classifier.best_effort")
 local audit = require("straps_classifier.audit")
@@ -115,7 +112,7 @@ local function decode_request(provider, stdin)
 end
 
 local env_name, env_value = "DISCLOSURE_FIXTURE_VALUE", "SYN_ENV_VALUE_NOT_IN_PROPOSED_INPUT"
-local scratch, project, private, shared, cwd, bufnr, log_path, saved_system, saved_log, saved_env
+local scratch, project, private, shared, cwd, bufnr, saved_env
 local function mkdir(path, mode)
   vim.fn.mkdir(path, "p", mode)
   assert(vim.uv.fs_chmod(path, mode))
@@ -131,15 +128,13 @@ before_each(function()
   assert(vim.uv.fs_chmod(shared, tonumber("1777", 8)))
   vim.api.nvim_set_current_dir(project)
   bufnr = vim.api.nvim_create_buf(false, true)
-  saved_system, saved_log = vim.system, straps.config.log_file
-  log_path = scratch .. "/ordinary.jsonl"
-  straps.config.log_file = log_path
+  helpers.curl.reset()
+  vim.fn.writefile({}, log_path)
   saved_env = vim.env[env_name]
   vim.env[env_name] = env_value
 end)
 
 after_each(function()
-  vim.system, straps.config.log_file = saved_system, saved_log
   vim.env[env_name] = saved_env
   audit.clear(bufnr)
   vim.api.nvim_buf_delete(bufnr, { force = true })
@@ -204,25 +199,17 @@ local function check_case(provider, case)
   local cfg = classifier.effective()
   cfg.best_effort.adapter = { name = provider, model = "offline-" .. provider, votes = 2 }
   local posts = {}
-  vim.system = function(argv, opts, done)
-    local post = { argv = argv, stdin = opts.stdin }
+  helpers.curl.respond_with(function(request)
+    local post = { argv = request.argv, stdin = request.stdin }
     posts[#posts + 1] = post
     local ok, result = pcall(function()
       post.payload, post.model, post.content = decode_request(provider, post.stdin)
       return response(provider, post.payload.questions, #posts == 2 and case.mode or nil)
     end)
     if not ok then post.error = result end
-    done({ code = 0, signal = 0, stdout = ok and result or "", stderr = "" })
-    return { kill = function() end }
-  end
-  local action, reason, record = best_effort.verdict(case.tool, input, {
-    bufnr = bufnr,
-    await = function(start)
-      local result
-      start(function(value) result = value end)
-      return result
-    end,
-  }, cfg)
+    return { code = 0, stdout = ok and result or "" }
+  end)
+  local action, reason, record = best_effort.verdict(case.tool, input, { bufnr = bufnr, await = helpers.await }, cfg)
 
   local outcome = outcomes[case.mode or "allow"]
   expect(outcome[3], #posts, "classifier POST count")

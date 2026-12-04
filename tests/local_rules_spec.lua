@@ -1,10 +1,5 @@
--- tests/local_rules_spec.lua — the pattern rules that need no key and no ctx.
---   busted tests/local_rules_spec.lua
-
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-vim.opt.rtp:prepend(root)
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local helpers = require("tests.helpers")
+helpers.setup()
 
 local rules = require("straps_classifier.local_rules")
 

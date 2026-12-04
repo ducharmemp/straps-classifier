@@ -1,9 +1,6 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-vim.opt.rtp:prepend(root)
-local core = vim.fn.fnamemodify(os.getenv("STRAPS_ROOT") or "../straps", ":p")
-vim.opt.rtp:prepend(core)
-package.path = root .. "/lua/?.lua;" .. core .. "/lua/?.lua;" .. package.path
+local helpers = require("tests.helpers")
+local root = helpers.root
+helpers.setup()
 
 local mutations = {
   density = { "for index = 1, count do if rawget(value, index) == nil then return false end end", "" },
@@ -114,10 +111,13 @@ end)
 
 it("requires trusted bootstrap and explicit approved setup", function()
   local registry = require("straps.registry")
-  local original = registry.trusted_setup_allowed
-  registry.trusted_setup_allowed = function() return false end
+  local session = vim.api.nvim_create_buf(false, true)
+  finally(function() pcall(vim.api.nvim_buf_delete, session, { force = true }) end)
+  registry.ensure_scope(session)
+  check(registry.trusted_setup_allowed() == false, "a session scope ends trusted setup")
   local adapter, err = synthesis.new(fixture().cfg)
-  registry.trusted_setup_allowed = original
+  vim.api.nvim_buf_delete(session, { force = true })
+  check(registry.trusted_setup_allowed(), "wiping the session restores trusted setup")
   check(adapter == nil and err == "trusted bootstrap required", "tool-time setup rejected")
   for _, field in ipairs({ "identity", "transport", "resolve_identity", "disclosure", "limits", "defect_threshold" }) do
     local f = fixture()

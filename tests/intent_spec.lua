@@ -1,6 +1,6 @@
-local here = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fn.fnamemodify(vim.fn.fnamemodify(here, ":p"), ":h:h")
-package.path = root .. "/lua/?.lua;" .. package.path
+local helpers = require("tests.helpers")
+local root = helpers.root
+helpers.setup()
 if os.getenv("INTENT_MUTATION") == "density" then
   local source = table.concat(vim.fn.readfile(root .. "/lua/straps_classifier/intent.lua"), "\n")
   local target = "for index = 1, count do if rawget(value, index) == nil then return false end end"
