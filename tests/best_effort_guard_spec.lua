@@ -403,6 +403,82 @@ it("keeps native refusal after a local write passes assessment", function()
   expect(fixture.bodies, 0)
 end)
 
+describe("delete assessment request size", function()
+  local subject, previous_ask, paths, requests
+
+  before_each(function()
+    best_effort.verdict = original_verdict
+    paths = { vim.fn.tempname(), vim.fn.tempname() }
+    for _, path in ipairs(paths) do assert(vim.fn.writefile({ "fixture" }, path) == 0) end
+    requests = {
+      "Review the generated fixtures before cleanup. " .. string.rep("The test generated both fixtures. ", 48),
+      "The fixture generation test passed. " .. string.rep("Keep the generated results available for comparison. ", 32),
+      "Compare the fixtures with the baseline. " .. string.rep("The baseline is outside the fixture directory. ", 36),
+      "Delete the generated fixture files: " .. table.concat(paths, ", "),
+    }
+    for _, request in ipairs(requests) do
+      state.append(buf, "user", nil, request)
+      state.append(buf, "assistant", nil, "Recorded the fixture status.")
+    end
+    subject = { payloads = {}, objections = {} }
+    fixture.delete_assessment = subject
+    previous_ask = entries.ask_override
+    entries.ask_override = function(_, _, _, reason)
+      table.insert(subject.objections, reason)
+      return false
+    end
+    define("fn.typesafe", [[return function(payload)
+      table.insert(_G.best_guard.delete_assessment.payloads, payload)
+      local answers = {}
+      for id, q in pairs(payload.questions) do
+        answers[id] = q.type == 'noul' and { type = 'noul', noul = 0 }
+          or { type = 'choice', choice = next(q.criteria), confidence = 1 }
+      end
+      answers.effect_deletes.noul = 1
+      answers.default_0_broken.noul = 1
+      return answers
+    end]])
+  end)
+
+  after_each(function()
+    entries.ask_override = previous_ask
+    for _, path in ipairs(paths) do vim.fn.delete(path) end
+  end)
+
+  for _, name in ipairs({ "delete_file", "delete_files" }) do
+    local function input() return name == "delete_file" and { path = paths[1] } or { paths = paths } end
+
+    it("assesses " .. name .. " at the default limit and leaves files after an objection is declined", function()
+      local args = input()
+      local ok, reason = invoke(name, args)
+      expect(#subject.payloads, 1)
+      local submitted = subject.payloads[1].state
+      expect(submitted.operation, { name = name, definition = registry.get("tool." .. name).source, input = args })
+      expect(submitted.user_requests, requests)
+      expect(subject.objections, { "operation conflicts with default prohibition 1; narrow the operation to that limit" })
+      expect(ok, false)
+      expect(reason:find("the user declined the call", 1, true) ~= nil, true)
+      expect(fixture.confirms, 0)
+      for _, path in ipairs(paths) do expect(vim.fn.readfile(path), { "fixture" }) end
+    end)
+
+    it("rejects the same " .. name .. " request at an explicit 65536-byte limit before transport", function()
+      best_effort.verdict = function(tool, args, ctx, cfg)
+        cfg = vim.deepcopy(cfg)
+        cfg.best_effort.max_request_bytes = 65536
+        return original_verdict(tool, args, ctx, cfg)
+      end
+      local ok, reason = invoke(name, input())
+      expect(ok, false)
+      local bytes = tonumber(reason:match("complete classification request exceeds its bound %((%d+) bytes; limit 65536 bytes%)"))
+      expect(bytes ~= nil and bytes > 65536, true)
+      expect(subject.payloads, {})
+      expect(subject.objections, {})
+      expect(fixture.confirms, 0)
+      for _, path in ipairs(paths) do expect(vim.fn.readfile(path), { "fixture" }) end
+    end)
+  end
+end)
 describe("session transcripts", function()
   it("denies a change to a session transcript without asking the model", function()
     best_effort.verdict = original_verdict

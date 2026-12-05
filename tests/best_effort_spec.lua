@@ -126,17 +126,23 @@ describe("best-effort request boundaries", function()
     cfg.best_effort.max_request_bytes = #vim.json.encode(request)
     assert.same(request, best.payload("bash", input, cfg, definition, "/workspace"))
     cfg.best_effort.max_request_bytes = cfg.best_effort.max_request_bytes - 1
-    assert.is_nil(best.payload("bash", input, cfg, definition, "/workspace"))
+    local rejected, reason = best.payload("bash", input, cfg, definition, "/workspace")
+    assert.is_nil(rejected)
+    local sizes = ("(%d bytes; limit %d bytes)"):format(cfg.best_effort.max_request_bytes + 1, cfg.best_effort.max_request_bytes)
+    assert.is_not_nil(reason:find(sizes, 1, true))
   end)
   for _, field in ipairs({ "input", "source" }) do
     it("refuses oversized " .. field, function()
       local input, def = { command = "true" }, vim.deepcopy(definition)
-      if field == "input" then input.command = string.rep("x", 65536) else def.source = string.rep("x", 65536) end
+      local big = string.rep("x", best.DEFAULT_MAX_REQUEST_BYTES)
+      if field == "input" then input.command = big else def.source = big end
       assert.is_nil(best.payload("bash", input, config(), def, "/workspace"))
     end)
   end
   it("refuses unencodable operation", function()
-    assert.is_nil(best.payload("bash", { callback = function() end }, config(), definition, "/workspace"))
+    local rejected, reason = best.payload("bash", { callback = function() end }, config(), definition, "/workspace")
+    assert.is_nil(rejected)
+    assert.equals("complete classification request could not be encoded", reason)
   end)
   it("refuses invalid startup options", function()
     local cfg = config()

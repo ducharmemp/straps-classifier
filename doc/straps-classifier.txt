@@ -84,7 +84,7 @@ and grants no approval: >lua
       disclosure_approved = operator_approved_disclosure,
       operator_scope = reviewed_operator_scope,
       prohibitions = reviewed_operator_prohibitions,
-      max_request_bytes = 65536,
+      max_request_bytes = 131072,
     },
   })
 <
@@ -95,7 +95,10 @@ Options:
   operator_scope         Required nonempty startup authority string; with
                          auto, optional restrictions.
   prohibitions           Optional list of nonempty prohibition strings.
-  max_request_bytes      Optional integer 1024..1048576; default 65536.
+  max_request_bytes      Optional integer 1024..1048576; default 131072.
+                         Caps the serialized assessment payload before voting
+                         and adapter framing. Excludes the preliminary
+                         ask_user assessment. Set 65536 to keep the old limit.
   adapter                Optional table selecting the assessing model;
                          omit for TypeSafe. See |straps-classifier-adapter|.
   user_intent            Optional boolean. Also deny an

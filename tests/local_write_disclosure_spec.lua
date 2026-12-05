@@ -173,13 +173,13 @@ local cases = {
     mode = "malformed", input = function(m) return { content = m } end },
   { name = "oversized input before any POST", tool = "write_file", file = "oversized.txt", marker = "SYN_OVERSIZED_EARLY",
     late = "SYN_OVERSIZED_LATE", mode = "oversized",
-    input = function(m, late) return { content = m .. string.rep("é", 33000) .. late } end },
+    input = function(m, late) return { content = m .. string.rep("é", best_effort.DEFAULT_MAX_REQUEST_BYTES / 2) .. late } end },
 }
 
 local outcomes = {
   object = { "ask", "assessment found effect secret exposed; remove that effect (ordering 2 of 2)", 2 },
   malformed = { "deny", "assessment unavailable; inspect classifier transport status before retrying", 2 },
-  oversized = { "deny", "complete classification request exceeds its bound; reduce the operation without hiding executable content", 0 },
+  oversized = { "deny", "complete classification request exceeds its bound", 0 },
   allow = { "ok", "best-effort policy assessment permits the operation; effects are not proven", 2 },
 }
 
@@ -231,7 +231,14 @@ local function check_case(provider, case)
     if case.late then expect(true, contains(post.stdin, case.late), label .. "late marker in HTTP body") end
   end
   if #posts == 2 then expect(false, posts[1].content == posts[2].content, "votes use different request orderings") end
-  expect({ outcome[1], outcome[2] }, { action, reason }, "classification outcome")
+  local reason_label = reason
+  if case.mode == "oversized" then
+    local prefix, bytes, limit = reason:match("^(.-) %((%d+) bytes; limit (%d+) bytes%);")
+    reason_label = prefix
+    expect(cfg.best_effort.max_request_bytes, tonumber(limit), "reported request limit")
+    expect(true, bytes ~= nil and tonumber(bytes) > cfg.best_effort.max_request_bytes, "reported size exceeds limit")
+  end
+  expect({ outcome[1], outcome[2] }, { action, reason_label }, "classification outcome")
 
   local stored
   for _, session in ipairs(audit.all()) do
@@ -255,7 +262,7 @@ local function check_case(provider, case)
   end
   expect(1, #classify, "ordinary classify log count")
   local event = classify[1].event
-  expect({ "classify", case.tool, "best_effort", "edit", outcome[1], outcome[2] },
+  expect({ "classify", case.tool, "best_effort", "edit", outcome[1], reason },
     { event.ev, event.tool, event.kind, event.capability, event.action, event.reason }, "ordinary classify log metadata")
   expect(nil, event.digest, "ordinary classify log digest")
   expect(false, contains(classify[1].line, case.marker), "early marker in ordinary classify log")

@@ -60,9 +60,10 @@ function M.setup(opts)
   assert(best_effort == nil or best_effort == false or type(best_effort) == "table",
     "straps_classifier: best_effort must be false or an options table")
   if type(best_effort) == "table" then
-    require("straps_classifier.best_effort").validate(best_effort)
+    local policy = require("straps_classifier.best_effort")
+    policy.validate(best_effort)
     best_effort = vim.deepcopy(best_effort)
-    if best_effort.max_request_bytes == nil then best_effort.max_request_bytes = 65536 end
+    if best_effort.max_request_bytes == nil then best_effort.max_request_bytes = policy.DEFAULT_MAX_REQUEST_BYTES end
     opts.best_effort = best_effort
   end
   local best_enabled = type(best_effort) == "table"

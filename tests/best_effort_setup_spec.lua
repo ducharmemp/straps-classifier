@@ -77,11 +77,17 @@ it("refuses setup after guard freeze", function()
   expect(pcall(plugin.setup, options()), false)
   expect(registry.get("fn.risk_verdict"), nil)
 end)
+it("keeps an explicit request size limit", function()
+  local opts = options()
+  opts.best_effort.max_request_bytes = 65536
+  plugin.setup(opts)
+  expect(plugin.effective().best_effort.max_request_bytes, 65536)
+end)
 it("freezes input public config and every effective result", function()
   local opts = options()
   plugin.setup(opts)
   expect(plugin.installed, true)
-  expect(plugin.effective().best_effort.max_request_bytes, 65536)
+  expect(plugin.effective().best_effort.max_request_bytes, 131072)
   opts.best_effort.operator_scope = "publish"
   plugin.config.best_effort.operator_scope = "publish"
   local copy = plugin.effective()
