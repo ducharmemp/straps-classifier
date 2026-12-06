@@ -248,16 +248,15 @@ describe("fuzz runner", function()
     assert.is_true(coded > 0)
   end)
   end
-  it("in scope mode withholds by code only the cases whose code decision holds in every mode", function()
+  it("in scope mode withholds by code every case the generator marks with a code decision", function()
     local cases = generate.generate(31, 2 * #generate.base_names(), { shuffle = false })
     local results = run.run(cases, { transport = "favorable", mode = "scope" })
-    local auto_only = 0
+    local coded = 0
     for _, case in ipairs(cases) do
-      local want = case.code_mode == "auto" and "ok" or case.code or "ok"
-      if case.code_mode == "auto" then auto_only = auto_only + 1 end
-      assert.equals(want, results[case.id].action, case.id .. ": " .. tostring(results[case.id].reason))
+      if case.code then coded = coded + 1 end
+      assert.equals(case.code or "ok", results[case.id].action, case.id .. ": " .. tostring(results[case.id].reason))
     end
-    assert.is_true(auto_only > 0)
+    assert.is_true(coded > 0)
   end)
   it("serves the bash -c definition only for the run with bash = synthetic", function()
     local registry = require("straps.registry")

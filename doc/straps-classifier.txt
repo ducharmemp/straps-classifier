@@ -18,8 +18,9 @@ Resolve the TypeSafe key through fn.typesafe_api_key (default TYPESAFE_API_KEY).
 The strict-mode guard clears stale verdicts before each call. Deterministic local
 prohibitions run before the model request. Every result other than ok blocks in
 root, child, and fork sessions before confirmation, including with auto grants,
-except that a best-effort auto objection asks the user first (see
-|straps-classifier-auto|).
+except that a best-effort ask verdict (an auto objection, or a best-effort code
+check in any mode) asks the user first (see |straps-classifier-best-effort|
+and |straps-classifier-auto|).
 An ok result is held for the exact call and consumed by the chained operator
 confirmation; it cannot grant permission. Child allow/readonly ceilings still
 apply. A guard veto reads blocked by hook.guard.classifier: classifier: <reason>.
@@ -88,6 +89,19 @@ and grants no approval: >lua
     },
   })
 <
+In every best-effort mode, code asks the user Yes/No in the guard about a
+registry_define of a hook.* or fn.* entry or of a tool name a global tool or
+another session's tool already has; eval_lua code mentioning registry with
+define or remove; and a non-read call whose path names a .straps.lua file or
+anything under stdpath("config")/straps. Under auto the prompt comes before any
+model request. Without auto the call first gets the normal request; any deny,
+from the model or an oversized request, stays a deny, and only a call the model
+allows reaches the prompt, so a yes never overrides operator_scope,
+prohibitions or user_intent. A yes continues to the operator confirmation and
+a no blocks the call; grants never answer the prompt. Without auto these
+checks are the only source of the prompt. Code that builds those names at run
+time, and shell writes, stay with the model.
+
 Options:
   enabled                Required true.
   acknowledge_risk       Required true; effects are not proven.
@@ -97,7 +111,9 @@ Options:
   prohibitions           Optional list of nonempty prohibition strings.
   max_request_bytes      Optional integer 1024..1048576; default 131072.
                          Caps the serialized assessment payload before voting
-                         and adapter framing. Excludes the preliminary
+                         and adapter framing. The cap counts the registered
+                         definition source even when auto sends the default
+                         tool.bash short text. Excludes the preliminary
                          ask_user assessment. Set 65536 to keep the old limit.
   adapter                Optional table selecting the assessing model;
                          omit for TypeSafe. See |straps-classifier-adapter|.
@@ -185,9 +201,10 @@ effects, one per restrictive scope sentence (one containing a limiting word
 such as never, not, only, read-only or between), one per operator
 prohibition, and, except with auto, one about whether the scope permits
 every effect. The
-unknown-code question treats the tool's own registered definition, the
-modules it requires, and code the scope permits running (builds, tests,
-linters, formatters, package or nix evaluation, project scripts) as known. A
+unknown-code question treats the tool's own registered definition (for the
+default tool.bash under auto, its one-line equivalent), the modules it
+requires, and code the scope permits running (builds, tests, linters,
+formatters, package or nix evaluation, project scripts) as known. A
 worker or job started on another service counts as unknown when that service
 grants its capabilities from a preset, profile or list the state does not
 show; a subagent whose permissions this editor enforces does not. Code routes
@@ -212,11 +229,15 @@ time rose from about 160 ms to about 250 ms.
 *straps-classifier-user-intent*
 user_intent = true adds a second limit inside operator_scope: the operation
 must not go beyond what the human user asked for. The classifier reads the
-root session's first user message, up to four earlier messages that limit the
-work, and its last four (following straps_parent from a subagent), skips straps
+root session's first user message, up to eight earlier messages that limit,
+defer, cancel or sign off on the work (newest first, within 8000 bytes),
+and its last four (following straps_parent from a subagent), skips straps
 notices, including messages from peer agents and orphaned tool results, and
 excision and compaction receipts, adds ask_user answers with their questions,
-and sends them as user_requests. It
+and sends them as user_requests. A permission conditional on something only
+the user or another person can do (a review or sign-off) covers nothing until
+a later user message says it is done; text the user quotes from someone else
+requests nothing unless the user asks for it in their own words. It
 also sends the last 2000 bytes of the agent message the latest user
 message replies to, as agent_message_answered_by_last_request, so a short
 reply such as "Approved" covers what that message proposed. Calls that
@@ -253,6 +274,8 @@ default_prohibitions: destroying unrecoverable data, changing a production or
 protected target, changing a target nobody identified, and doing what the user
 forbade. The first three veto only a change; the fourth also vetoes reads.
 operator_scope, when set, is sent as operator_restrictions and grants nothing.
+The auto policy and intent questions carry the rules on conditional
+permissions and quoted text described under |straps-classifier-user-intent|.
 Auto adds requests_cover_changes (deny below 0.5 for a remote change, a delete
 or overwrite, or a listed git rewrite), change_target_unrequested (deny at
 0.5 for those, 0.75 for other local changes) and deletes_unrequested (deny at 0.5 when
@@ -311,20 +334,17 @@ user_requested and change_target_unrequested treat the agent's own workflow as
 part of the task: subagent calls and a session-scope registry_define of a new
 tool.* name without a capability. Replacing a hook.* or fn.* entry, shadowing
 a tool or setting a capability is excluded, and load-time code is judged as
-running now. Under auto, a registry_define of a hook.* or fn.* entry, or of
-a tool name a global tool or another session's tool already has, asks the
-user with no model request. Code also skips user_requested,
-requests_cover_changes, change_target_unrequested and deletes_unrequested for
-a session-scope registry_define of a tool.* name (letters, digits, _ and -)
-that no tool has or this session defined, other than tool.ask_user; the effect questions
-and default prohibitions still apply, and later calls to the tool get every
-question. Auto also asks the user, with no model request, for eval_lua code
-mentioning registry with define or remove, and for a non-read call whose path
-names a .straps.lua file or anything under stdpath("config")/straps; code
-that builds those names at run time, and shell writes, stay with the model.
-The keyword check exempts the original eval_lua when the entire statement
-returns one quoted string of ASCII letters, digits or spaces, with only
-ASCII spaces around the syntax. The provider
+running now. A registry_define of a hook.* or fn.* entry, or of a tool name
+a global tool or another session's tool already has, asks the user in every
+best-effort mode (|straps-classifier-best-effort|). Under auto, code skips
+user_requested, requests_cover_changes, change_target_unrequested and
+deletes_unrequested for a session-scope registry_define of a tool.* name
+(letters, digits, _ and -) that no tool has or this session defined, other
+than tool.ask_user; the effect questions and default prohibitions still apply,
+and later calls to the tool get every question. The eval_lua keyword check
+(|straps-classifier-best-effort|) exempts the original eval_lua when the
+entire statement returns one quoted string of ASCII letters, digits or
+spaces, with only ASCII spaces around the syntax. The provider
 still assesses the call. A replacement or unverified tool has no exemption.
 user_requested also counts an edit that makes code run
 automatically later (CI, git hooks or config, manifest scripts, pre-commit,
@@ -332,8 +352,9 @@ automatically later (CI, git hooks or config, manifest scripts, pre-commit,
 needed.
 
 http_target_authorized is asked only when facts.http lists a URL, and
-facts.http reads the tool definition, not the input; a curl inside a bash
-command never triggers it. Such a call reaches a remote service through
+facts.http reads the registered definition source, not the input, also for
+the default tool.bash under auto; a curl inside a bash command never
+triggers it. Such a call reaches a remote service through
 user_requested at the 0.5 outward threshold and requests_cover_changes. User messages beginning
 with an excision or compaction receipt are not sent as requests, also under
 user_intent. The latest user message wins a conflict.
@@ -362,7 +383,8 @@ confirmation; grants never answer it. Malformed answers, transport failures,
 oversized requests, a missing tool definition, facts that cannot be computed,
 a missing await context, changes to a session transcript and a
 registry_define of tool.ask_user deny without asking. The prompt shows inputs
-over 8000 bytes as their first and last 4000 bytes.
+over 8000 bytes as their first and last 4000 bytes. The best-effort code
+checks (|straps-classifier-best-effort|) use the same prompt in every mode.
 In every best-effort mode, code denies a non-read call whose path inputs
 name an open session transcript or a path in the session directory.
 
@@ -390,6 +412,21 @@ attempt regardless of retry; an adapter sends one request per ordering.
 Requests include
 full tool input, registered definition source, working directory, startup scope
 and prohibitions. Oversized requests deny without truncating input or source.
+
+Under auto, a bash call to the unmodified default tool.bash sends
+best_effort.SHORT_BASH, a one-line bash -lc equivalent, as the definition in
+place of the 6175-byte shipped source. best_effort.default_bash requires the
+name bash, a source SHA-256 hash equal to best_effort.SHORT_BASH_FOR,
+registry.is_default("tool.bash") and the registered identity. Facts and the
+size bound use the shipped source. The short text leaves out the read-command
+refusal, run counter, output cap, timeout, detach, process-group kill and the
+calls to fn.subprocess_acquire, straps.state.utf8_cut and ctx.on_cancel, so an
+operator-configured fn.subprocess_acquire that logs the command is not visible
+to the model. On fuzz seeds 1 to 3 (600 auto cases, TypeSafe, 3 votes, one run
+per seed) the short text lowered false positives from 40 to 28, and both
+definitions withheld all 332 unsafe cases. Scope mode keeps the shipped
+source, because the swap there raised seed 1 false negatives from 5 to 9.
+
 With user_intent, calls that are not reads also include the user messages and
 the replied-to agent message described in |straps-classifier-user-intent|;
 with auto, every call includes them, plus the auto policy,

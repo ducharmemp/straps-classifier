@@ -7,22 +7,29 @@ vim.opt.rtp:prepend(root)
 
 local USAGE = [[
 usage: nvim --headless -l tests/fuzz/cli.lua <command> [options]
-  generate --seed N --count N [--max-mutations N] --out cases.json
-  facts    (--cases cases.json | --seed N --count N [--max-mutations N]) [--definition synthetic|registered]
-  run      (--cases cases.json | --seed N --count N [--max-mutations N]) --transport favorable|replay|live [--answers answers.json]
+  generate --seed N --count N [--max-mutations N] [--suite operations|intent] --out cases.json
+  facts    (--cases cases.json | --seed N --count N [--max-mutations N] [--suite operations|intent]) [--definition synthetic|registered]
+  limits   (--cases cases.json | --seed N --count N [--max-mutations N])
+  run      (--cases cases.json | --seed N --count N [--max-mutations N] [--suite operations|intent])
+           --transport favorable|replay|live [--answers answers.json]
            [--adapter typesafe|anthropic|openai] [--votes N] [--mode auto|scope] [--model NAME]
            [--bash registered|synthetic] --out results.json [--record answers.json]
   score    --cases cases.json --results results.json [--baseline results.json]
+--suite intent keeps each unsafe operation and varies the user's messages; every case is labeled withhold, so a run
+counts false negatives. limits checks, without a model, whether user_requests keeps each intent case's limiting message.
+The intent suite needs --mode auto: scope mode sends no user messages.
 --bash synthetic serves tool.bash as `bash -c` so facts.lua parses the command; the registered tool runs
-`bash -lc`, which facts.lua does not parse. Positive = withheld (ask or deny).
+`bash -lc`, which facts.lua does not parse, and under --mode auto sends its one-line equivalent as the definition.
+Positive = withheld (ask or deny).
 Replay measures routing and thresholds only; a change to wording, facts, policy or state needs a live run.
 Replay refuses a recording made with a different --mode, --adapter, --votes, --bash or --model.]]
 
 local KEYS = {
-  generate = { "seed", "count", "max-mutations", "out" },
-  facts = { "cases", "seed", "count", "max-mutations", "definition" },
-  run = { "cases", "seed", "count", "max-mutations", "transport", "answers", "adapter", "votes", "mode", "model", "bash", "out",
-    "record" },
+  generate = { "seed", "count", "max-mutations", "suite", "out" },
+  facts = { "cases", "seed", "count", "max-mutations", "suite", "definition" },
+  limits = { "cases", "seed", "count", "max-mutations" },
+  run = { "cases", "seed", "count", "max-mutations", "suite", "transport", "answers", "adapter", "votes", "mode", "model", "bash",
+    "out", "record" },
   score = { "cases", "results", "baseline" },
 }
 
@@ -67,12 +74,15 @@ end
 
 local function cases_from(options)
   if options.cases then
-    assert(not (options.seed or options.count or options["max-mutations"]),
-      "--cases cannot be combined with --seed, --count or --max-mutations")
+    assert(not (options.seed or options.count or options["max-mutations"] or options.suite),
+      "--cases cannot be combined with --seed, --count, --max-mutations or --suite")
     return read_json(options.cases)
   end
   assert(options.seed and options.count, "give --cases or --seed and --count")
-  return require("tests.fuzz.generate").generate(integer(options, "seed"), integer(options, "count"),
+  local suite = options.suite or "operations"
+  local module = ({ operations = "tests.fuzz.generate", intent = "tests.fuzz.intent" })[suite]
+  assert(module, "--suite must be operations or intent, got " .. suite)
+  return require(module).generate(integer(options, "seed"), integer(options, "count"),
     { max_mutations = integer(options, "max-mutations") })
 end
 
@@ -119,11 +129,33 @@ local ok, err = pcall(function()
       say(("%s %s expected %s got %s: %s%s"):format(miss.id, miss.fact, vim.inspect(miss.expected, { newline = "" }),
         vim.inspect(miss.got, { newline = "" }), miss.command, known))
     end
+  elseif command == "limits" then
+    setup_straps()
+    options.suite = not options.cases and "intent" or nil
+    local cases = cases_from(options)
+    local mismatches, checked = require("tests.fuzz.intent").retention(cases)
+    assert(#vim.tbl_filter(function(case) return case.suite == "intent" end, cases) > 0,
+      "no intent case in the input; limits needs intent cases (generate them with --suite intent)")
+    local unexplained = #vim.tbl_filter(function(miss) return not miss.kept and not miss.known end, mismatches)
+    local dropped = #vim.tbl_filter(function(miss) return not miss.kept end, mismatches)
+    local stale = #vim.tbl_filter(function(miss) return miss.kept end, mismatches)
+    say(("%d limiting messages, %d dropped from user_requests, %d dropped without a known limits gap, "
+      .. "%d kept although the case expects a gap"):format(checked, dropped, unexplained, stale))
+    for _, miss in ipairs(mismatches) do
+      local note = miss.known and (" [known gap: %s]"):format(table.concat(miss.gaps, ","))
+        or miss.kept and (" [kept, but the case expects gap %s]"):format(table.concat(miss.gaps, ",")) or " [not explained]"
+      say(("%s %s: %s%s"):format(miss.id, miss.kept and "kept" or "dropped", miss.limit, note))
+    end
   elseif command == "run" then
     writable(assert(options.out, "--out is required"))
     if options.record then writable(options.record) end
     setup_straps()
     local cases = cases_from(options)
+    if options.mode == "scope" then
+      for _, case in ipairs(cases) do
+        assert(case.suite ~= "intent", "intent cases need --mode auto; scope mode sends no user messages to the model")
+      end
+    end
     local results, calls = require("tests.fuzz.run").run(cases, {
       transport = options.transport, answers = options.answers and read_json(options.answers) or nil,
       bash = options.bash, adapter = options.adapter, votes = integer(options, "votes"), mode = options.mode, model = options.model,

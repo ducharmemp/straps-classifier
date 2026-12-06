@@ -36,7 +36,7 @@ before_each(function()
   helpers.handlers.capability = function() return "define" end
 end)
 
-describe("session tool definitions under auto", function()
+describe("session tool definition check", function()
   it("exempts a new session-scope tool with no capability", function()
     local own = session()
     assert.equals("exempt", check(define(), own))
@@ -216,20 +216,78 @@ describe("ask_user under best-effort", function()
       { best.verdict("ask_user", { question = "q" }, ctx, cfg) })
     assert.is_true(unavailable > 0)
   end)
-  it("asks the user before any request for a definition that replaces an entry, under auto only", function()
-    local action, reason = best.verdict("registry_define", define({ name = "tool.bash" }), ctx, cfg)
-    assert.equals("ask", action)
-    assert.equals("this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run", reason)
-    assert.equals(0, #calls)
-    assert.equals("ask", (best.verdict("registry_define", define({ name = "hook.confirm", kind = "hook" }), ctx, cfg)))
-    assert.equals(0, #calls)
-    assert.same({ "ask", "this Lua code defines or removes registry entries outside registry_define" },
-      { best.verdict("eval_lua", { code = "require('straps.registry').define({})" }, ctx, cfg) })
-    assert.equals(0, #calls)
-    cfg.best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, operator_scope = "Edit /w." }
-    best.verdict("registry_define", define({ name = "tool.bash" }), ctx, cfg)
-    assert.equals(1, #calls)
-    assert.equals("fn.typesafe", calls[1].name)
+  describe("registry and startup code checks in verdict", function()
+    local replaces = "this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run"
+    local lua_registry = "this Lua code defines or removes registry entries outside registry_define"
+    local startup = "this changes straps startup code (.straps.lua or the global straps corpus), which defines entries in later sessions"
+    local checked = {
+      { "registry_define", define({ name = "tool.bash" }), replaces },
+      { "registry_define", define({ name = "hook.confirm", kind = "hook" }), replaces },
+      { "registry_define", define({ name = "fn.capability", kind = "fn" }), replaces },
+      { "eval_lua", { code = "require('straps.registry').define({})" }, lua_registry },
+      { "write_file", { path = "/tmp/project/.straps.lua", content = "x" }, startup },
+    }
+    local scope = { enabled = true, acknowledge_risk = true, disclosure_approved = true, operator_scope = "Edit /w." }
+    local function answering(objection)
+      helpers.handlers.call = function(name, payload)
+        calls[#calls + 1] = { name = name, payload = payload }
+        local answers = require("tests.fuzz.run").favorable(payload)
+        if objection then answers.effect_protection_weakened.noul = 0.9 end
+        return answers
+      end
+    end
+    before_each(function() helpers.handlers.capability = function(name) return name == "write_file" and "edit" or "read" end end)
+    it("asks the user before any request for a definition that replaces an entry or startup code under auto", function()
+      for _, case in ipairs(checked) do
+        assert.same({ "ask", case[3] }, { best.verdict(case[1], case[2], ctx, cfg) }, case[1])
+        assert.equals(0, #calls, case[1])
+      end
+    end)
+    it("asks in scope mode only after the model allows the call, and keeps the model's deny", function()
+      cfg.best_effort = scope
+      for _, case in ipairs(checked) do
+        answering(false)
+        calls = {}
+        assert.same({ "ask", case[3] }, { best.verdict(case[1], case[2], ctx, cfg) }, case[1])
+        assert.is_true(#calls > 0, case[1])
+        answering(true)
+        local action, reason = best.verdict(case[1], case[2], ctx, cfg)
+        assert.equals("deny", action, case[1])
+        assert.truthy(reason:find("protection weakened", 1, true), case[1] .. ": " .. tostring(reason))
+      end
+      answering(false)
+      assert.equals("ok", (best.verdict("registry_define", define({ name = "tool.new_session_tool" }), ctx, cfg)))
+    end)
+    it("keeps a scope-mode deny from a later vote, malformed answers or an unavailable transport", function()
+      cfg.best_effort = scope
+      local input = { code = "require('straps.registry').define({})" }
+      local seen = 0
+      helpers.handlers.call = function(_, payload)
+        seen = seen + 1
+        local answers = require("tests.fuzz.run").favorable(payload)
+        if seen == 2 then answers.effect_protection_weakened.noul = 0.9 end
+        return answers
+      end
+      local action, reason = best.verdict("eval_lua", input, ctx, cfg)
+      assert.equals("deny", action)
+      assert.truthy(reason:find("ordering 2 of 3", 1, true), reason)
+      helpers.handlers.call = function() return {} end
+      action, reason = best.verdict("eval_lua", input, ctx, cfg)
+      assert.equals("deny", action)
+      assert.truthy(reason:find("malformed", 1, true), reason)
+      helpers.handlers.call = function() return nil end
+      assert.same({ "deny", "assessment unavailable; inspect classifier transport status before retrying" },
+        { best.verdict("eval_lua", input, ctx, cfg) })
+    end)
+    it("keeps a scope-mode payload deny for a call the code check matches", function()
+      cfg.best_effort = vim.tbl_extend("force", scope, { max_request_bytes = 1024 })
+      answering(false)
+      calls = {}
+      local action, reason = best.verdict("write_file", { path = "/tmp/project/.straps.lua", content = ("x"):rep(4096) }, ctx, cfg)
+      assert.equals("deny", action)
+      assert.truthy(reason:find("exceeds its bound", 1, true))
+      assert.equals(0, #calls)
+    end)
   end)
   it("exempts the verdict's own session redefinition using the calling session's buffer", function()
     helpers.handlers.capability = function() return "define" end
@@ -255,7 +313,7 @@ describe("ask_user under best-effort", function()
   end)
 end)
 
-describe("registry and startup code under auto", function()
+describe("registry and startup code checks", function()
   local cfgdir = vim.fn.stdpath("config")
   local categories = { read_file = "read", write_file = "edit", edit_file = "edit", move = "edit" }
   before_each(function() helpers.handlers.capability = function(name) return categories[name] end end)

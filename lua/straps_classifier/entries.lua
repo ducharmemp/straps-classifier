@@ -464,7 +464,7 @@ end
 
 local PREVIEW_LIMIT = 8000
 
---- Ask the user whether to run a call the auto classifier objected to.
+--- Ask the user whether to run a call the auto classifier objected to or a best-effort code check stopped.
 --- Grants never answer this prompt; only a yes runs the call.
 function M.ask_override(name, input, ctx, reason)
   local shown = vim.inspect(input)
@@ -494,7 +494,7 @@ function M.register_guard()
   require("straps.registry").define({
     name = "hook.guard.classifier",
     kind = "hook",
-    doc = "straps_classifier: classify every tool call, block every deny verdict and, under best-effort auto, ask the user about an objection."
+    doc = "straps_classifier: classify every tool call, block every deny verdict and ask the user about every ask verdict (an auto objection or a best-effort code check)."
       .. " Store ok for the confirm chain, which preserves the operator's decision."
       .. " Calls without an await context are blocked.",
     source = [==[

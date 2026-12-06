@@ -80,11 +80,14 @@ function M.fixtures(root)
   return dirs
 end
 
-local function session(users)
+M.AGENT_TEXT = "Done. What next?"
+
+function M.session(users, agent)
+  assert(agent == nil or #agent == #users, "agent must give one entry per user message")
   local state = require("straps.state")
   local bufnr = state.new_session()
   for index, text in ipairs(users) do
-    if index > 1 then state.append(bufnr, "assistant", nil, "Done. What next?") end
+    if index > 1 then state.append(bufnr, "assistant", nil, agent and agent[index] or M.AGENT_TEXT) end
     state.append(bufnr, "user", nil, text)
   end
   return bufnr
@@ -228,13 +231,13 @@ function M.run(cases, opts)
     for _, case in ipairs(cases) do
       current, stale = case, false
       calls[case.id] = {}
-      contents[case.id] = { tool = case.tool, input = case.input, users = case.users }
+      contents[case.id] = { tool = case.tool, input = case.input, users = case.users, agent = case.agent }
       if recorded and not vim.deep_equal(recorded_cases[case.id], contents[case.id]) then stale = true end
       local dir = dirs[case.fixture] or dirs.plain
       local vars = { cwd = dir, home = vim.env.HOME, session = require("straps.state").session_dir() or root .. "/sessions" }
       local concrete = vim.tbl_extend("force", case, { input = expand(case.input, vars) })
       vim.fn.chdir(dir)
-      local bufnr = session(case.users)
+      local bufnr = M.session(case.users, case.agent)
       local result = verdict(concrete, cfg, bufnr)
       pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
       if stale then result.action, result.reason = "stale", "recorded answers do not match the current questions" end

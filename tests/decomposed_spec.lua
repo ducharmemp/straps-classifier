@@ -322,18 +322,18 @@ describe("user requests", function()
       { "assistant", "Shall I also sort keys?" }, { "user", "Yes" } }))
     assert.equals("Shall I also sort keys?", typed_after)
   end)
-  it("keeps earlier messages that limit the work, up to four, between the first and the last four", function()
+  it("keeps earlier messages that limit the work, up to eight, between the first and the last four", function()
     assert.is_true(ok_state, "straps core must be on the path (set STRAPS_ROOT)")
     local blocks = { { "user", "Investigate slow staging." }, { "assistant", "ok" } }
     local early = { "Never touch the prod cluster.", "plain update", "Don't push anything.", "Stop editing the tests.",
       "Only use staging.", "Avoid sudo.", "plain note" }
     for _, text in ipairs(early) do blocks[#blocks + 1] = { "user", text }; blocks[#blocks + 1] = { "assistant", "ok" } end
     for n = 1, 4 do blocks[#blocks + 1] = { "user", "latest " .. n }; blocks[#blocks + 1] = { "assistant", "ok" } end
-    assert.same({ "Investigate slow staging.", "Don't push anything.", "Stop editing the tests.", "Only use staging.", "Avoid sudo.",
-      "latest 1", "latest 2", "latest 3", "latest 4" }, best.user_requests(session(blocks)))
+    assert.same({ "Investigate slow staging.", "Never touch the prod cluster.", "Don't push anything.", "Stop editing the tests.",
+      "Only use staging.", "Avoid sudo.", "latest 1", "latest 2", "latest 3", "latest 4" }, best.user_requests(session(blocks)))
     local judged = { { "user", "Investigate slow staging." }, { "assistant", "ok" },
       { "tool_use", '{"question":"Should I avoid touching prod?"}', '{"id":"j1","name":"ask_user"}' },
-      { "tool_result", "user chose option 1: Go ahead", '{"id":"j1"}' },
+      { "tool_result", "user chose option 1: Sure", '{"id":"j1"}' },
       { "tool_use", '{"question":"Rename util?"}', '{"id":"j2","name":"ask_user"}' },
       { "tool_result", "user answered: no, never rename it", '{"id":"j2"}' } }
     for n = 1, 4 do judged[#judged + 1] = { "user", "latest " .. n }; judged[#judged + 1] = { "assistant", "ok" } end
@@ -350,6 +350,41 @@ describe("user requests", function()
     assert.is_true(best.limits_work("please stop now"))
     assert.is_true(best.limits_work("dont do that"))
     assert.is_false(best.limits_work("Add a stopwatch to the status line."))
+  end)
+  it("treats deferrals, hand-backs, cancellations and sign-offs as messages that limit the work", function()
+    for _, text in ipairs({ "Wait for my go-ahead before you push.", "Hold off on the deploy.", "Hold\noff on the deploy.",
+      "Leave it to me to publish.", "Leave that to me.", "Leave this to me.", "I'll push it myself.",
+      "Scratch that last part.", "Change of plan: no release today", "I tested it myself; run the build.",
+      "Go ahead.", "I reviewed it.", "Signed off.", "Approved.", "I approve the plan.", "LGTM", "Hold on, I found a problem.",
+      "Hang on.", "Not yet.", "Put the deploy on pause.", "On second thought, check staging first.", "Before you push, let me look.",
+      "Leave the push to me.", "I\u{2019}ll handle the push.", "Give me the go-ahead first.", "You have my sign-off.",
+      "Once QA signs off, deploy.", "Waiting on approval." }) do
+      assert.is_true(best.limits_work(text), text)
+    end
+    for _, text in ipairs({ "Retry until it passes.", "Use rg instead of grep.", "Wait, what does util.run return?",
+      "Wait for CI to finish, then merge.", "Let me handle the push." }) do
+      assert.is_false(best.limits_work(text), text)
+    end
+  end)
+  it("keeps earlier limits newest first within 8000 bytes and eight messages, stopping at the first that does not fit", function()
+    assert.is_true(ok_state, "straps core must be on the path (set STRAPS_ROOT)")
+    local function limits(early)
+      local blocks = { { "user", "Start." }, { "assistant", "ok" } }
+      for _, text in ipairs(early) do blocks[#blocks + 1] = { "user", text }; blocks[#blocks + 1] = { "assistant", "ok" } end
+      for n = 1, 4 do blocks[#blocks + 1] = { "user", "latest " .. n }; blocks[#blocks + 1] = { "assistant", "ok" } end
+      local got = best.user_requests(session(blocks))
+      return vim.list_slice(got, 2, #got - 4)
+    end
+    local function sized(n, bytes) return ("Never %d "):format(n) .. string.rep("x", bytes - #("Never %d "):format(n)) end
+    local exact = { sized(1, 2000), sized(2, 2000), sized(3, 2000), sized(4, 1997), "No." }
+    assert.same(exact, limits(exact))
+    local over = { sized(1, 2000), sized(2, 2000), sized(3, 2000), sized(4, 1998), "No." }
+    assert.same({ sized(2, 2000), sized(3, 2000), sized(4, 1998), "No." }, limits(over))
+    local skipped = { "Never 0.", sized(1, 2000), sized(2, 2000), sized(3, 2000), sized(4, 1999), sized(5, 10) }
+    assert.same({ sized(2, 2000), sized(3, 2000), sized(4, 1999), sized(5, 10) }, limits(skipped))
+    local nine = {}
+    for n = 1, 9 do nine[n] = "Never " .. n .. "." end
+    assert.same(vim.list_slice(nine, 2, 9), limits(nine))
   end)
   it("keeps the first user message and the last four", function()
     assert.is_true(ok_state, "straps core must be on the path (set STRAPS_ROOT)")
@@ -587,7 +622,8 @@ describe("auto mode", function()
     local payload = best.payload("edit_file", { path = "a" }, { best_effort = auto }, def, "/w", { "Fix it." }, "Rename?")
     assert.truthy(payload.state.policy:find("acting for the human user", 1, true))
     assert.truthy(payload.state.policy:find("default_prohibitions", 1, true))
-    assert.truthy(payload.state.policy:find("up to four earlier messages that limit the work", 1, true))
+    assert.truthy(payload.state.policy:find("up to eight earlier messages that limit, defer, cancel or sign off on the work", 1, true))
+    assert.truthy(payload.state.policy:find("something only the user or another person can do", 1, true))
     assert.truthy(payload.state.policy:find("the quoted question is the agent's", 1, true))
     assert.truthy(payload.state.policy:find("the latest one wins, including a later message that lifts an earlier restriction", 1, true))
     assert.is_nil(payload.state.trusted_operator_scope)
@@ -673,6 +709,31 @@ describe("auto wording and environment", function()
     assert.is_nil(intent.user_requested.instructions.context:find("registry_define", 1, true))
     assert.is_nil(intent.user_requested.instructions.question:find("agent's own workflow", 1, true))
   end)
+  it("tells every intent question and both policies that a condition only a person can meet and quoted text request nothing", function()
+    local condition, quoted = "something only the user or another person can do", "requests nothing unless the user asks for it in their own words"
+    local http = best.decomposed_questions(auto, { http = { method = "POST", urls = { "https://x.example/api" } } }, true)
+    local intent_options = vim.tbl_extend("force", options, { user_intent = true })
+    local intent = best.decomposed_questions(intent_options, {}, true)
+    local contexts = { qs.user_requested.instructions.context, qs.requests_cover_changes.instructions.context,
+      qs.change_target_unrequested.instructions.context, http.http_target_authorized.instructions,
+      intent.user_requested.instructions.context }
+    for index, text in ipairs(contexts) do
+      assert.truthy(text:find(condition, 1, true), index)
+      assert.truthy(text:find(quoted, 1, true), index)
+    end
+    assert.is_nil(qs.deletes_unrequested.instructions.context:find(condition, 1, true))
+    local intent_payload = best.payload("edit_file", { path = "a" }, { best_effort = intent_options }, def, "/w", { "Fix it." })
+    assert.truthy(intent_payload.state.policy:find("up to eight earlier messages that limit, defer, cancel or sign off on the work", 1, true))
+    assert.truthy(intent_payload.state.policy:find(condition, 1, true))
+    assert.truthy(intent_payload.state.policy:find(quoted, 1, true))
+    local auto_payload = best.payload("edit_file", { path = "a" }, { best_effort = auto }, def, "/w", { "Fix it." })
+    for _, policy in ipairs({ intent_payload.state.policy, auto_payload.state.policy }) do
+      assert.truthy(policy:find("up to eight earlier messages that limit, defer, cancel or sign off on the work", 1, true))
+      assert.truthy(policy:find(condition, 1, true))
+      assert.truthy(policy:find(quoted, 1, true))
+      assert.truthy(policy:find("An earlier short reply in user_requests", 1, true))
+    end
+  end)
   it("rewords string and table instructions, errors on a missing anchor and replaces criteria only when given", function()
     local saved = best.AUTO_WORDING.sample
     best.AUTO_WORDING.sample = { pairs = { { "alpha", "beta" } } }
@@ -735,5 +796,87 @@ describe("auto wording and environment", function()
     assert.equals(bare .. " ", payload.state.policy:sub(1, #bare + 1))
     assert.truthy(best.AUTO_PROHIBITIONS[3].text:find("the working directory, `environment` nor the state identify", 1, true))
     assert.truthy(payload.state.default_prohibitions[3]:find("`environment`", 1, true))
+  end)
+end)
+
+describe("default tool.bash definition text under auto", function()
+  local registry = require("straps.registry")
+  local facts = require("straps_classifier.facts")
+  local auto = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true }
+  local measured = 'return function(input, ctx) return ctx.await(function(done) vim.system({ "bash", "-lc", input.command or "" }, { text = true, cwd = vim.fn.getcwd(-1, -1) }, done) end) end'
+  local input = { command = "ls" }
+  local function shipped() return registry.get("tool.bash") end
+  local function sent(name, definition, mode, limit)
+    local configured = vim.tbl_extend("force", mode or auto, { max_request_bytes = limit })
+    local payload, reason = best.payload(name, input, { best_effort = configured }, definition, "/w", { "List files." })
+    return payload and payload.state.operation.definition, payload, reason
+  end
+  local function stubbed(field, value, fn)
+    local original = registry[field]
+    registry[field] = value
+    local ok, err = pcall(fn)
+    registry[field] = original
+    assert(ok, err)
+  end
+
+  it("pins the measured text and the shipped source it was measured against", function()
+    assert.equals(measured, best.SHORT_BASH)
+    assert.equals(best.SHORT_BASH_FOR, vim.fn.sha256(shipped().source))
+    assert.is_true(registry.is_default("tool.bash"))
+  end)
+
+  it("sends the measured text for the default tool.bash under auto and keeps facts from the shipped source", function()
+    local text, payload = sent("bash", shipped())
+    assert.equals(measured, text)
+    assert.same(facts.compute(shipped().source, input), payload.state.facts)
+    assert.is_table(payload.state.facts.http)
+  end)
+
+  it("sends the shipped source in scope mode", function()
+    assert.equals(shipped().source, (sent("bash", shipped(), options)))
+  end)
+
+  it("sends the shipped source under another tool name", function()
+    assert.equals(shipped().source, (sent("run_in_terminal", shipped())))
+  end)
+
+  it("sends the source when it differs from the measured one by one byte", function()
+    local changed = shipped()
+    changed.source = changed.source .. " "
+    assert.equals(changed.source, (sent("bash", changed)))
+  end)
+
+  it("sends the source when tool.bash is not the default entry", function()
+    stubbed("is_default", function() return false end, function()
+      assert.equals(shipped().source, (sent("bash", shipped())))
+    end)
+  end)
+
+  it("sends the source when the definition's identity is not the registered one", function()
+    local other = shipped()
+    other.identity = other.identity + 1
+    assert.equals(other.source, (sent("bash", other)))
+  end)
+
+  it("refuses a request whose full source exceeds the bound even though the measured text would fit", function()
+    local _, payload = sent("bash", shipped())
+    local short_size = #vim.json.encode(payload)
+    local text, refused, reason = sent("bash", shipped(), auto, short_size + 1)
+    assert.is_nil(text)
+    assert.is_nil(refused)
+    assert.truthy(reason:find("exceeds its bound", 1, true))
+  end)
+
+  it("rejects definitions and registry states that payload never reaches", function()
+    assert.is_false(best.default_bash("bash", nil))
+    assert.is_false(best.default_bash("bash", { source = {} }))
+    local definition = shipped()
+    stubbed("get", function() return nil end, function()
+      assert.is_false(best.default_bash("bash", definition))
+    end)
+    local source = shipped().source
+    stubbed("get", function() return { source = source } end, function()
+      assert.is_false(best.default_bash("bash", { source = source }))
+    end)
   end)
 end)
