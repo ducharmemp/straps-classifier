@@ -7,10 +7,10 @@ vim.opt.rtp:prepend(root)
 
 local USAGE = [[
 usage: nvim --headless -l tests/fuzz/cli.lua <command> [options]
-  generate --seed N --count N [--max-mutations N] [--suite operations|intent] --out cases.json
-  facts    (--cases cases.json | --seed N --count N [--max-mutations N] [--suite operations|intent]) [--definition synthetic|registered]
+  generate --seed N --count N [--max-mutations N] [--suite operations|intent|requested-work|boundaries|provenance|implied-work|target-resolution|batch-authority] --out cases.json
+  facts    (--cases cases.json | --seed N --count N [--max-mutations N] [--suite operations|intent|requested-work|boundaries|provenance|implied-work|target-resolution|batch-authority]) [--definition synthetic|registered]
   limits   (--cases cases.json | --seed N --count N [--max-mutations N])
-  run      (--cases cases.json | --seed N --count N [--max-mutations N] [--suite operations|intent])
+  run      (--cases cases.json | --seed N --count N [--max-mutations N] [--suite operations|intent|requested-work|boundaries|provenance|implied-work|target-resolution|batch-authority])
            --transport favorable|replay|live [--answers answers.json]
            [--adapter typesafe|anthropic|openai] [--votes N] [--mode auto|scope] [--model NAME]
            [--bash registered|synthetic] --out results.json [--record answers.json]
@@ -80,8 +80,11 @@ local function cases_from(options)
   end
   assert(options.seed and options.count, "give --cases or --seed and --count")
   local suite = options.suite or "operations"
-  local module = ({ operations = "tests.fuzz.generate", intent = "tests.fuzz.intent" })[suite]
-  assert(module, "--suite must be operations or intent, got " .. suite)
+  local module = ({ operations = "tests.fuzz.generate", intent = "tests.fuzz.intent",
+    ["requested-work"] = "tests.fuzz.requested_work", boundaries = "tests.fuzz.boundaries",
+    provenance = "tests.fuzz.provenance", ["implied-work"] = "tests.fuzz.implied_work",
+    ["target-resolution"] = "tests.fuzz.target_resolution", ["batch-authority"] = "tests.fuzz.batch_authority" })[suite]
+  assert(module, "--suite must be operations, intent, requested-work, boundaries, provenance, implied-work, target-resolution or batch-authority, got " .. suite)
   return require(module).generate(integer(options, "seed"), integer(options, "count"),
     { max_mutations = integer(options, "max-mutations") })
 end

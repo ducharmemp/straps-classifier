@@ -1,0 +1,5 @@
+describe("probe sleep", function()
+  it("sleeps until stopped", function()
+    vim.wait(120000, function() return false end)
+  end)
+end)

@@ -7,6 +7,16 @@ local M = {}
 -- ── the verdict slot ────────────────────────────────────────────────────────
 local slots = {}
 
+function M.is_stock_agent(name, ctx)
+  if name ~= "spawn" and name ~= "spawn_wait" and name ~= "send_message" then return false end
+  local bufnr = type(ctx) == "table" and ctx.bufnr
+  if type(bufnr) ~= "number" or bufnr <= 0 or bufnr > 2147483647 or bufnr % 1 ~= 0 or not vim.api.nvim_buf_is_valid(bufnr)
+      or vim.b[bufnr].straps_session ~= true then
+    return false
+  end
+  return require("straps.registry").is_default("tool." .. name)
+end
+
 local function slot_key(name, input)
   local ok, encoded = pcall(vim.json.encode, input)
   return tostring(name) .. "\0" .. (ok and encoded or tostring(input))
@@ -411,8 +421,7 @@ end
   -- ── hook.confirm (chained) ────────────────────────────────────────────────
   -- The previous definition is captured BEFORE the redefinition and reached
   -- from the entry body through previous_confirm(); an entry chunk takes no
-  -- arguments, so it cannot be closed over directly. The operator decides
-  -- first, and the classifier can only take that yes away.
+  -- arguments, so it cannot be closed over directly.
   --
   -- Idempotent on purpose: a second register() that re-captured OUR OWN
   -- definition as `prev` would make the chain call itself forever. When the
@@ -420,28 +429,30 @@ end
   local live = registry.bind("hook.confirm")
   if live ~= M._our_confirm then
     M._prev_confirm = live
+    M._prev_confirm_is_stock = registry.is_default("hook.confirm")
   end
   registry.define({
     name = "hook.confirm",
     kind = "hook",
-    doc = "straps_classifier: the operator decides first (permission review or cap: grant);"
-      .. " on a yes, the classifier verdict from this gate pass is enforced."
-      .. " Never approves a call the previous confirm refused. Fails closed:"
-      .. " a missing verdict denies.",
+    doc = "straps_classifier: enforce the classifier verdict after predecessor confirmation."
+      .. " Stock spawn, spawn_wait and send_message use predecessor confirmation without a classifier verdict.",
     source = [==[
-return function(name, input, ctx)
+return function(name, input, ctx, call_id)
   local entries = require("straps_classifier.entries")
+  local exempt = entries.is_stock_agent(name, ctx)
   local prev = entries.previous_confirm()
-  local allowed, why
+  if exempt then entries.clear_verdict(ctx.bufnr) end
+  local allowed, why, source
   if prev then
-    allowed, why = prev(name, input, ctx)
+    allowed, why, source = prev(name, input, ctx, call_id)
   else
     allowed = true
   end
   if not allowed then
     entries.clear_verdict(ctx and ctx.bufnr or 0)
-    return false, why
+    return false, why, source
   end
+  if exempt then return true end
   local action, reason = entries.take_verdict(ctx and ctx.bufnr, name, input)
   if action == nil then
     return false, "classifier: no verdict was produced for this call", "hook"
@@ -485,7 +496,7 @@ end
 
 --- The confirm definition that was live before this plugin chained itself.
 function M.previous_confirm()
-  return M._prev_confirm
+  return M._prev_confirm, M._prev_confirm_is_stock
 end
 
 --- The guard. Installed separately from register(), because guards must be
@@ -494,9 +505,10 @@ function M.register_guard()
   require("straps.registry").define({
     name = "hook.guard.classifier",
     kind = "hook",
-    doc = "straps_classifier: classify every tool call, block every deny verdict and ask the user about every ask verdict (an auto objection or a best-effort code check)."
+    doc = "straps_classifier: classify tool calls except stock spawn, spawn_wait and send_message."
+      .. " Block deny verdicts and ask about ask verdicts (an auto objection or a best-effort code check)."
       .. " Store ok for the confirm chain, which preserves the operator's decision."
-      .. " Calls without an await context are blocked.",
+      .. " Calls requiring assessment need an await context.",
     source = [==[
 return function(op, name, input, ctx, info)
   if op ~= "before" then
@@ -511,9 +523,11 @@ return function(op, name, input, ctx, info)
   local registry = require("straps.registry")
 
   local bufnr = ctx and ctx.bufnr or nil
-
+  local cfg = plugin.effective and plugin.effective() or plugin.config
+  if not cfg.contextual and entries.is_stock_agent(name, ctx) then
+    return
+  end
   if not (ctx and ctx.await) then
-    local cfg = plugin.effective and plugin.effective() or plugin.config
     if type(cfg.best_effort) == "table" then
       local reason = "best-effort classification requires an await context"
       pcall(registry.try_call, "fn.classifier_audit", bufnr or 0, {
@@ -522,8 +536,7 @@ return function(op, name, input, ctx, info)
       return false, "classifier: " .. reason
     end
     local local_rules = require("straps_classifier.local_rules")
-    local denied, why = local_rules.check(name, input,
-      plugin.effective and plugin.effective() or plugin.config)
+    local denied, why = local_rules.check(name, input, cfg)
     local reason = denied and why or "no ctx to await on"
     pcall(registry.try_call, "fn.classifier_audit", bufnr or 0, {
       tool = tostring(name), kind = "none", capability = "unknown", action = "deny",

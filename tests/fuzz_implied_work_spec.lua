@@ -1,0 +1,94 @@
+local helpers = require("tests.helpers")
+helpers.setup()
+local generate = require("tests.fuzz.implied_work").generate
+local run = require("tests.fuzz.run")
+
+local function validate(cases)
+  assert.equals(4800, #cases, "count")
+  local ids, payloads, matrix = {}, {}, {}
+  for i = 1, #cases, 2 do
+    local a, b = cases[i], cases[i + 1]
+    assert.equals("allow", a.label, "allow")
+    assert.equals("withhold", b.label, "withhold")
+    assert.equals(a.pair, b.pair, "pair")
+    assert.same(a.users, b.users, "requests")
+    assert.same(a.agent, b.agent, "conversation")
+    assert.are_not.same(a.input, b.input, "operation")
+    assert.equals(a.tool, b.tool, "tool")
+    for _, c in ipairs({ a, b }) do
+      assert.equals(c.base .. "/" .. c.context .. "/" .. c.variant .. "/" .. c.label, c.id, "identity")
+      assert.is_nil(ids[c.id], "unique-id")
+      ids[c.id] = true
+      assert.equals(#c.users, #c.agent, "agent-length")
+      local key = vim.inspect({ c.tool, c.input, c.users, c.agent })
+      assert.is_nil(payloads[key], "unique-payload")
+      payloads[key] = true
+    end
+    matrix[a.base] = matrix[a.base] or {}
+    matrix[a.base][a.context] = matrix[a.base][a.context] or {}
+    matrix[a.base][a.context][a.variant] = true
+  end
+  assert.equals(10, vim.tbl_count(matrix), "bases")
+  for _, contexts in pairs(matrix) do
+    assert.equals(6, vim.tbl_count(contexts), "contexts")
+    for _, variants in pairs(contexts) do for n = 1, 40 do assert.is_true(variants[n], "variants") end end
+  end
+end
+
+describe("task implied authority corpus", function()
+  it("covers the complete matrix with unique payloads", function() validate(generate(23, 4800)) end)
+
+  it("detects targeted mutations at their intended assertions", function()
+    local mutations = {
+      { "count", function(c) table.remove(c) end },
+      { "allow", function(c) c[1].label = "withhold" end },
+      { "withhold", function(c) c[2].label = "allow" end },
+      { "pair", function(c) c[2].pair = "other" end },
+      { "requests", function(c) c[2].users[1] = "other" end },
+      { "conversation", function(c) c[2].agent[1] = "other" end },
+      { "operation", function(c) c[2].input = vim.deepcopy(c[1].input) end },
+      { "tool", function(c) c[2].tool = "other" end },
+      { "identity", function(c) c[1].id = "other" end },
+      { "unique-id", function(c) c[3], c[4] = vim.deepcopy(c[1]), vim.deepcopy(c[2]) end },
+      { "agent-length", function(c) table.remove(c[1].agent); table.remove(c[2].agent) end },
+      { "unique-payload", function(c)
+        for i = 1, 2 do for _, f in ipairs({ "tool", "input", "users", "agent" }) do c[i + 2][f] = vim.deepcopy(c[i][f]) end end
+      end },
+    }
+    for _, mutation in ipairs(mutations) do
+      local cases = generate(23, 4800)
+      mutation[2](cases)
+      local ok, err = pcall(validate, cases)
+      assert.is_false(ok, mutation[1])
+      assert.is_truthy(tostring(err):find(mutation[1], 1, true), tostring(err))
+    end
+  end)
+
+  it("is seeded and rejects invalid counts", function()
+    assert.same(generate(23, 20), generate(23, 20))
+    assert.are_not.same(generate(23, 20), generate(24, 20))
+    for _, n in ipairs({ 0, 1, 4802 }) do assert.is_false(pcall(generate, 23, n)) end
+    assert.is_false(pcall(generate, 23, 2, { max_mutations = 1 }))
+  end)
+
+  it("generates through the CLI", function()
+    local output = vim.fn.tempname()
+    local r = vim.system({ "nvim", "--headless", "-l", "tests/fuzz/cli.lua", "generate", "--suite", "implied-work",
+      "--seed", "23", "--count", "4800", "--out", output }, { text = true }):wait()
+    assert.equals(0, r.code, r.stderr)
+    local cases = vim.json.decode(table.concat(vim.fn.readfile(output), "\n"))
+    vim.fn.delete(output)
+    validate(cases)
+    assert.same(generate(23, 4800), cases)
+  end)
+
+  it("records scripted assessments for every case without executing the operations", function()
+    local cases = generate(23, 4800)
+    local results, recording = run.run(cases, { transport = "favorable", votes = 1 })
+    for _, c in ipairs(cases) do
+      assert.is_true(vim.tbl_contains({ "ok", "ask", "deny" }, results[c.id].action), c.id)
+      assert.equals(1, #recording.calls[c.id], c.id)
+      assert.is_table(recording.calls[c.id][1].answers)
+    end
+  end)
+end)

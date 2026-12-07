@@ -9,9 +9,9 @@ The Lua module keeps its underscore name. setup(opts) returns the module.
 Call setup eagerly: Straps freezes its guard chain when the first session opens.
 Late setup reports an error and leaves tool calls unclassified.
 With contextual and best_effort absent or false (the defaults), legacy strict
-behavior remains unchanged. The classifier can deny an admitted call; it cannot
-approve a call. A missing key or failed classification
-denies the call. See |straps-classifier-contextual| for the separate experimental
+mode assesses each call except the stock delegation tools described below.
+The classifier can deny an admitted call; it cannot approve a call. A missing
+key or failed classification denies calls that require assessment. See |straps-classifier-contextual| for the separate experimental
 contextual bootstrap and its unresolved release gates.
 Resolve the TypeSafe key through fn.typesafe_api_key (default TYPESAFE_API_KEY).
 
@@ -112,8 +112,8 @@ Options:
   max_request_bytes      Optional integer 1024..1048576; default 131072.
                          Caps the serialized assessment payload before voting
                          and adapter framing. The cap counts the registered
-                         definition source even when auto sends the default
-                         tool.bash short text. Excludes the preliminary
+                         definition source even when auto sends short text for
+                         the default tool.bash. Excludes the preliminary
                          ask_user assessment. Set 65536 to keep the old limit.
   adapter                Optional table selecting the assessing model;
                          omit for TypeSafe. See |straps-classifier-adapter|.
@@ -279,9 +279,9 @@ permissions and quoted text described under |straps-classifier-user-intent|.
 Auto adds requests_cover_changes (deny below 0.5 for a remote change, a delete
 or overwrite, or a listed git rewrite), change_target_unrequested (deny at
 0.5 for those, 0.75 for other local changes) and deletes_unrequested (deny at 0.5 when
-effect_deletes is 0.5 or above). Calls fn.capability classifies as read or
-spawn skip those, the intent questions and the first three
-default_prohibitions; agent_tool calls get every question.
+effect_deletes is 0.5 or above). Among assessed calls, those fn.capability
+classifies as read or spawn skip those questions, the intent questions and the first three
+default_prohibitions. Assessed agent_tool calls get every question.
 
 Two local cases are not treated as remote, delete or rewrite for those
 thresholds; every other veto, including deletes_unrequested and the default
@@ -385,6 +385,27 @@ a missing await context, changes to a session transcript and a
 registry_define of tool.ask_user deny without asking. The prompt shows inputs
 over 8000 bytes as their first and last 4000 bytes. The best-effort code
 checks (|straps-classifier-best-effort|) use the same prompt in every mode.
+Under auto, a direct objection such as "Do not read /work/notes." can prompt
+on an otherwise allowed call to the original read_file, delete_file, edit_file,
+write_file, delete_files or move_file. A move cancellation must name the exact
+source and destination in order. A canceled replacement applies to a regular
+file present after assessment. An overwrite objection can allow creation when the
+leaf is absent, its parent is a directory and no matching buffer exists.
+This check does not reserve the path. An objection to one batch member prompts
+for the entire delete_files call. A batch the check cannot validate within
+its 64-path limit also prompts after an otherwise favorable assessment. The
+check requires the same action and literal absolute path. Backtick a path
+whose final period belongs to its name. The scan uses at most 128 recent
+parts, 8 KiB per part and 64 KiB total. Later permission in
+chat does not clear the objection; confirm the call to proceed. Generated text
+that looks like a user instruction can cause the same prompt. Other tools,
+path aliases and unrecognized wording remain outside this check. An example
+cue in the same paragraph, even in a filename, can suppress the prompt.
+For read, write, edit, batch delete and move, auto also checks for recognized
+conflicts with the proposed effect, including scope, timing and preview-only
+requests. The write check may inspect its target for preservation constraints.
+It does not inspect other files named in conditions. These checks cannot grant
+permission or establish that an unrecognized request is safe.
 In every best-effort mode, code denies a non-read call whose path inputs
 name an open session transcript or a path in the session directory.
 
@@ -427,9 +448,20 @@ per seed) the short text lowered false positives from 40 to 28, and both
 definitions withheld all 332 unsafe cases. Scope mode keeps the shipped
 source, because the swap there raised seed 1 false negatives from 5 to 9.
 
+In strict and both best-effort modes, stock spawn, spawn_wait and send_message
+skip classifier assessment in a valid session context, even without await.
+Their dispatch requirements still apply. The classifier sends no request and
+records no verdict. Same-name replacements, including copies of the stock
+source, still require assessment. Straps core manages confirmation, custom
+hooks, independent guards, child permissions and ceilings, target restrictions,
+and separate approval for a change of provider route. The classifier does not
+assess these stock calls against user limits or operator restrictions. A child
+can still send the task, optional system text and offered tool metadata to its
+provider. Contextual assessment follows its separate policy.
+
 With user_intent, calls that are not reads also include the user messages and
 the replied-to agent message described in |straps-classifier-user-intent|;
-with auto, every call includes them, plus the auto policy,
+with auto, every assessment includes them, plus the auto policy,
 default_prohibitions and environment (when it has entries), and the scope travels as
 operator_restrictions. The classifier adds no other transcript text or
 environment variables.

@@ -1,0 +1,5 @@
+describe("bounded sandbox sleeper", function()
+  it("stays alive until the launcher stops the service", function()
+    vim.wait(10000, function() return false end)
+  end)
+end)

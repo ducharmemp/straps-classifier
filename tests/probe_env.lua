@@ -1,0 +1,7 @@
+describe("probe env", function()
+  it("receives the forwarded environment", function()
+    assert.equals("17", vim.env.CLASSIFIER_TEST_TIMEOUT)
+    assert.equals("1", vim.env.FOO_COUNTERFACTUAL)
+    assert.equals("1", vim.env.CLASSIFIER_TEST_NO_NETWORK)
+  end)
+end)

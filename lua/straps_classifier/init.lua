@@ -263,7 +263,7 @@ function M.status_report()
   if s.api_key then
     lines[#lines + 1] = "api key:   resolves"
   else
-    lines[#lines + 1] = "api key:   MISSING; every tool call is denied: " .. s.api_key_error
+    lines[#lines + 1] = "api key:   MISSING; calls requiring an assessment are denied: " .. s.api_key_error
     level = math.max(level, vim.log.levels.WARN)
   end
   return lines, level, s
