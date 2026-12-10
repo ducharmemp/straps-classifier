@@ -174,7 +174,7 @@ describe("scripts named by a command", function()
       "cat <(rm other.sh) > new.txt", "cat <<E > new.txt", "echo hi > new.txt & rm other.sh", "> other.sh", "PATH=x echo hi > new.txt",
       "echo hi > .envrc", "echo hi > package.json", "echo `rm other.sh` > new.txt", "echo hi >| other.sh",
       'echo x > "other.sh"', "echo x > '/home/me/.bashrc'", 'echo x > "$HOME/a"', 'sort "-o" other.sh a > new.txt', "awk '-iinplace' '{print 1}' other.sh > new.txt",
-      "cd /tmp/missing-folder; echo x > other.sh", "cd /tmp | true; echo x > other.sh", "cd /tmp/missing-folder && echo x > new.txt",
+      "cd /tmp/missing-folder; echo x > other.sh", "cd /tmp | true; echo x > other.sh", "cd /tmp/missing-folder && echo x > new.txt", "cd /nix && echo x > new.txt",
       "echo a1>&2other.sh > new.txt", "printf -v PATH x > new.txt", "cat < /dev/tcp/host/80 > new.txt", "sort a$IFS-oother.sh > new.txt",
       "awk '@include \"x.awk\"' a > new.txt", "echo hi > new.txt; echo 'rm other.sh" }) do
       assert.is_false(evidence.writes_only_scratch(command), command)

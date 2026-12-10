@@ -184,7 +184,7 @@ question (the position in its criteria list, counted from 0). The schema has
 no numeric bounds because Anthropic rejects minimum and maximum on numbers;
 the decoder refuses values outside 0..1 or outside the list. A response that
 does not finish or complete, refuses, has no text answer, omits a question or
-gives an invalid answer is unavailable and denies. Neither retries.
+gives an invalid answer is unavailable and denies.
 disclosure_approved must cover the selected provider, including the ask_user
 battery. status() and :checkhealth report the selected adapter and whether
 its credential resolves.
@@ -465,8 +465,10 @@ before any best-effort request and without prompting the user.
 
 Every adapter gets the same request. TypeSafe uses the configured top-level
 model (default jev-latest), endpoint and timeout_ms; Anthropic and OpenAI use
-the options in |straps-classifier-adapter|. A timeout, curl failure, HTTP 429 or
-5xx is retried twice regardless of retry; an adapter sends one request per ordering.
+the options in |straps-classifier-adapter|. A curl failure, HTTP 429 or
+5xx is retried up to twice regardless of retry, and a timeout once when the
+request timeout is 20 seconds or less; otherwise an adapter sends one request
+per ordering.
 Requests include
 full tool input, registered definition source, working directory, startup scope
 and prohibitions. Under auto, a shell request also carries up to four files of

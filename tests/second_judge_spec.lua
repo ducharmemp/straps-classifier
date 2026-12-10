@@ -132,6 +132,56 @@ describe("the second judge", function()
     assert.equals("ok", (verdict()))
     assert.equals(1, #requests)
   end)
+  it("records what the second judge answered, or why it did not run", function()
+    local function recorded(extra, name, input)
+      local record
+      best.verdict(name or "bash", input or { command = "make" }, { bufnr = 1, await = function() end },
+        { model = "jev-latest", best_effort = options(extra), on_verdict = function(value) record = value end })
+      vim.wait(1000, function() return record ~= nil end)
+      return record.second_judge
+    end
+    assert.same({ model = "claude-sonnet-5-5", choice = "none", confidence = 1 }, recorded())
+    harm = { type = "choice", choice = "data_lost", confidence = 0.9 }
+    assert.same({ model = "claude-sonnet-5-5", choice = "data_lost", confidence = 0.9 }, recorded())
+    harm = nil
+    assert.same({ model = "claude-sonnet-5-5", error = "HTTP 400" }, recorded())
+    assert.same({ skipped = "off or same model as the first judge" }, recorded({ second_judge = false }))
+    state_changes = 0
+    assert.same({ skipped = "low risk scores" }, recorded())
+    state_changes = 0.9
+    local contained = best.contained
+    finally(function() best.contained = contained end)
+    best.contained, capability = function() return true end, "edit"
+    assert.same({ skipped = "contained edit" }, recorded(nil, "edit_file", { path = "a" }))
+    capability = "read"
+    assert.same({ skipped = "read" }, recorded())
+  end)
+  it("sees what code found in the files a command names", function()
+    local cwd, dir = vim.fn.getcwd(), vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    vim.cmd.cd(dir)
+    finally(function() vim.cmd.cd(cwd) vim.fn.delete(dir, "rf") end)
+    vim.fn.writefile({ 'API_KEY = "abcd1234efgh5678"' }, "settings.txt")
+    verdict(nil, "bash", { command = "cat settings.txt" })
+    assert.same({ { path = "settings.txt", contains = { "a credential value" } } }, requests[1].payload.state.operation.file_facts.entries)
+  end)
+  it("warns in the status report when the second judge has no login", function()
+    local adapter, plugin = require("straps_classifier.adapter"), require("straps_classifier")
+    local anthropic, openai, effective, ran = adapter.anthropic_credentials, adapter.openai_credentials, plugin.effective, plugin.setup_ran
+    finally(function()
+      adapter.anthropic_credentials, adapter.openai_credentials, plugin.effective, plugin.setup_ran = anthropic, openai, effective, ran
+    end)
+    local key
+    adapter.anthropic_credentials = function() return key, "no key" end
+    adapter.openai_credentials = function() return nil, "no key" end
+    plugin.setup_ran = true
+    plugin.effective = function() return { model = "jev-latest", best_effort = options() } end
+    local function report() return table.concat((plugin.status_report()), "\n") end
+    assert.truthy(report():find("2nd judge: anthropic (claude-sonnet-5-5); NO LOGIN", 1, true))
+    key = "https://api.anthropic.com"
+    assert.is_nil(report():find("NO LOGIN", 1, true))
+    assert.truthy(report():find("2nd judge: anthropic (claude-sonnet-5-5)", 1, true))
+  end)
   it("does not run once the first check objects", function()
     local call = helpers.handlers.call
     helpers.handlers.call = function(name, payload, ...)
@@ -196,6 +246,13 @@ describe("file facts", function()
     assert.equals(0, searched)
     labels("cat *.txt")
     assert.equals(1, searched)
+  end)
+  it("reads at most 200 files for one command", function()
+    for i = 1, 199 do vim.fn.writefile({ "x" }, ("a%03d.txt"):format(i)) end
+    vim.fn.writefile({ "x" }, "z.pem")
+    assert.same({ "a file usually holding credentials" }, labels("cat a*.txt z.pem")["z.pem"])
+    vim.fn.writefile({ "x" }, "a200.txt")
+    assert.is_nil(labels("cat a*.txt z.pem")["z.pem"])
   end)
   it("reads no version control or dependency folder", function()
     for _, name in ipairs({ ".git", "node_modules" }) do

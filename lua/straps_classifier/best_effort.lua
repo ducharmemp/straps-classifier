@@ -1270,10 +1270,13 @@ function M.verdict(name, input, ctx, cfg)
     last = answers
     risky = risky or second_judge.needed(answers)
   end
-  local judge = capability ~= "read" and risky and context.contained ~= true and second_judge.choose(options, cfg)
+  local skipped = capability == "read" and "read" or not risky and "low risk scores" or context.contained and "contained edit" or nil
+  local judge = not skipped and second_judge.choose(options, cfg)
+  if options.auto and not judge then second = { skipped = skipped or "off or same model as the first judge" } end
   if judge then
     local answers, cause = assess(second_judge.payload(payload, judge.model), 0, judge)
     if not answers then
+      second = { model = judge.model, error = cause or "no answer" }
       return finish("deny", unavailable("second judge (" .. judge.model .. ")", cause)
         .. (cause and "" or "; check its Anthropic or OpenAI login with :StrapsClassifierStatus, or set best_effort.second_judge = false"))
     end
