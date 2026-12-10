@@ -13,3 +13,18 @@ vim.api.nvim_create_user_command("StrapsClassifierStatus", function()
   local lines, level = require("straps_classifier").status_report()
   vim.notify(table.concat(lines, "\n"), level)
 end, { desc = "straps_classifier: report install and key status" })
+
+vim.api.nvim_create_user_command("StrapsClassifierAllow", function()
+  if require("straps_classifier.entries").allow_last(vim.api.nvim_get_current_buf()) then
+    vim.notify("straps_classifier: allowed once; ask the agent to run it again")
+  end
+end, { desc = "straps_classifier: allow the session's last objected call once" })
+
+vim.api.nvim_create_user_command("StrapsClassifierAway", function(args)
+  local presence = require("straps_classifier.presence")
+  local bufnr = vim.api.nvim_get_current_buf()
+  assert(args.args == "" or args.args == "on" or args.args == "off", "usage: StrapsClassifierAway [on|off]")
+  local value = args.args == "on" or (args.args == "" and not presence.away(bufnr))
+  presence.set(bufnr, value)
+  vim.notify("straps_classifier: " .. (value and "away; prompts in this session are declined" or "back; prompts are shown"))
+end, { nargs = "?", complete = function() return { "on", "off" } end, desc = "straps_classifier: decline this session's prompts while away" })

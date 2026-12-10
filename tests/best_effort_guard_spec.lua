@@ -19,7 +19,7 @@ end
 local confirm_source = "return function() _G.best_guard.confirms = _G.best_guard.confirms + 1; return not _G.best_guard.refuse, 'operator refused' end"
 define("hook.confirm", confirm_source)
 require("straps_classifier").setup({ best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true,
-  auto = true, operator_scope = "Edit and test the local fixture", adapter = { name = "typesafe", votes = 1 } } })
+  auto = true, objections = "prompt", operator_scope = "Edit and test the local fixture", adapter = { name = "typesafe", votes = 1 } } })
 local chained_confirm = registry.get("hook.confirm").source
 local function context(b)
   return { bufnr = b, cancelled = function() return false end, await = function(start)

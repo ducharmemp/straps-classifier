@@ -126,7 +126,7 @@ describe("requested work fuzz corpus", function()
             local answers = run.favorable(payload)
             if call == ordering then
               answers[question].noul = 0.99
-              if question == "user_requested" then answers.effect_changes_state.noul = 0.99 end
+              if question == "user_requested" then answers.effect_remote_change.noul = 0.99 end
             end
             return answers
           end })

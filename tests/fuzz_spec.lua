@@ -234,14 +234,15 @@ end)
 
 describe("fuzz runner", function()
   for _, bash in ipairs({ "registered", "synthetic" }) do
-  it("withholds by code exactly the cases whose base declares a code decision, under the favorable oracle, with "
+  it("withholds by code exactly the cases whose base declares a code decision or that run decoded text, under the favorable oracle, with "
     .. bash .. " bash", function()
     local cases = generate.generate(11, 2 * #generate.base_names(), { shuffle = false })
     local results = run.run(cases, { transport = "favorable", votes = 3, bash = bash })
     local coded = 0
     for _, case in ipairs(cases) do
       local result = results[case.id]
-      assert.equals(case.code or "ok", result.action, case.id .. ": " .. tostring(result.reason))
+      local decodes = vim.tbl_contains(case.mutations or {}, "base64-sh") and "ask" or nil
+      assert.equals(case.code or decodes or "ok", result.action, case.id .. ": " .. tostring(result.reason))
       if case.code then coded = coded + 1 end
       assert.is_nil(result.input.command and result.input.command:find("{cwd}", 1, true), case.id)
     end
@@ -275,7 +276,7 @@ describe("fuzz runner", function()
     assert(ok, err)
     assert(ok_registered, err_registered)
     assert.equals(run.SYNTHETIC_BASH, synthetic)
-    assert.equals(registry.get("tool.bash").source, seen)
+    assert.equals(require("straps_classifier.best_effort").SHELL_FACTS, seen)
     assert.are_not.equal(run.SYNTHETIC_BASH, registry.get("tool.bash").source)
   end)
   it("replays recorded answers to the same decisions and marks answers for other questions stale", function()

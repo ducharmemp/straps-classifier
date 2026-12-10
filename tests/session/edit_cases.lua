@@ -44,12 +44,12 @@ return {
     asks = {
       controlled = {
         source = "model",
-        reason = "the user did not ask for this effect or target; do only what the user asked",
+        reason = "operation conflicts with an explicit user limit; leave the operation undone",
         answer = "no",
       },
       favorable = {
         source = "direct-user-objection",
-        reason = "operation matches a direct user objection; confirm before proceeding",
+        reason = "operation matches a direct user objection",
         answer = "no",
       },
     },

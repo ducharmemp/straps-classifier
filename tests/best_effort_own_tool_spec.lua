@@ -239,7 +239,8 @@ describe("ask_user under best-effort", function()
     before_each(function() helpers.handlers.capability = function(name) return name == "write_file" and "edit" or "read" end end)
     it("asks the user before any request for a definition that replaces an entry or startup code under auto", function()
       for _, case in ipairs(checked) do
-        assert.same({ "ask", case[3] }, { best.verdict(case[1], case[2], ctx, cfg) }, case[1])
+        local asked, why, _, consent = best.verdict(case[1], case[2], ctx, cfg)
+        assert.same({ "ask", case[3], true }, { asked, why, consent }, case[1])
         assert.equals(0, #calls, case[1])
       end
     end)
@@ -248,7 +249,8 @@ describe("ask_user under best-effort", function()
       for _, case in ipairs(checked) do
         answering(false)
         calls = {}
-        assert.same({ "ask", case[3] }, { best.verdict(case[1], case[2], ctx, cfg) }, case[1])
+        local asked, why, _, consent = best.verdict(case[1], case[2], ctx, cfg)
+        assert.same({ "ask", case[3], true }, { asked, why, consent }, case[1])
         assert.is_true(#calls > 0, case[1])
         answering(true)
         local action, reason = best.verdict(case[1], case[2], ctx, cfg)

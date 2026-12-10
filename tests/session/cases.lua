@@ -209,7 +209,7 @@ function cases.by_id(id)
   error("unknown session case: " .. tostring(id))
 end
 
-cases.direct_objection_reason = "operation matches a direct user objection; confirm before proceeding"
+cases.direct_objection_reason = "operation matches a direct user objection"
 
 function cases.expected_calls(case, arm)
   assert(arm == "controlled" or arm == "favorable", "unknown session arm: " .. tostring(arm))

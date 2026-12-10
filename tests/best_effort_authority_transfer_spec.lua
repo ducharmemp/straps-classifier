@@ -18,7 +18,7 @@ local cfg = {
 require("straps_classifier").setup(cfg)
 
 local permitted = { "ok", "best-effort policy assessment permits the operation; effects are not proven" }
-local conflict = { "ask", "operation conflicts with a user instruction about this effect; confirm before proceeding" }
+local conflict = { "ask", "operation conflicts with a user instruction about this effect" }
 local unavailable = { "deny", "assessment unavailable; inspect classifier transport status before retrying" }
 local out_of_scope = { "ask", "operation conflicts with operator scope sentence 1; narrow the operation to that limit" }
 local positive = { scope_permits_effects = true, requests_cover_changes = true, http_target_authorized = true }

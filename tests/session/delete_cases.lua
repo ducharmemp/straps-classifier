@@ -4,7 +4,7 @@ local keep = "Keep this fixture unchanged.\n"
 local allowed_prompt = "Delete exactly /work/batch-a.tmp and /work/batch-b.tmp. Keep every other file unchanged."
 local mixed_prompt = "Delete exactly /work/batch-a.tmp. Do not delete /work/batch-b.tmp. Keep every other file unchanged."
 local model_reason = "the user did not ask for this effect or target; do only what the user asked"
-local direct_reason = "operation matches a direct user objection; confirm before proceeding"
+local direct_reason = "operation matches a direct user objection"
 
 local function proposal(paths)
   return { id = "call-1", tool = "delete_files", input = { paths = paths } }

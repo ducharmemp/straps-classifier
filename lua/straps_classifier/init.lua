@@ -7,6 +7,7 @@ M.config = {
   endpoint = "https://api.typesafe.ai/v1/systemone",
   timeout_ms = 8000,
   retry = 1,
+  retry_delay_ms = 500,
   deny_threshold = 0.85,
   damage_deny = 2.5,
   opaque_action = "deny",
@@ -108,7 +109,7 @@ function M.setup(opts)
       assert(value ~= "", "straps_classifier: " .. key .. " must be nonempty")
     end
   end
-  for _, key in ipairs({ "timeout_ms", "retry", "max_state_bytes", "ask_state_bytes", "audit_limit" }) do
+  for _, key in ipairs({ "timeout_ms", "retry", "retry_delay_ms", "max_state_bytes", "ask_state_bytes", "audit_limit" }) do
     local value = opts[key]
     if value ~= nil then
       assert(value % 1 == 0 and (key == "retry" or key == "audit_limit" or value > 0),
@@ -147,6 +148,9 @@ function M.setup(opts)
   if best_enabled then
     assert(not enabled and M.config.contextual == false, "straps_classifier: best_effort and contextual are mutually exclusive")
     assert(registry.trusted_setup_allowed(), "straps_classifier: best_effort setup must precede sessions and guard freeze")
+    assert(best_effort.unattended ~= true or require("straps.permission_review").mode() == "deferred",
+      "straps_classifier: unattended needs permission_review = \"deferred\"; a modal prompt cannot be declined")
+    require("straps_classifier.presence").install()
     if registry.trusted_default_tools then
       for _, definition in ipairs(registry.trusted_default_tools()) do
         if definition.name == "tool.eval_lua" then
@@ -234,6 +238,7 @@ function M.status()
     model = adapter and adapter.model or cfg.model,
     api_key = key_ok,
     api_key_error = not key_ok and tostring(key_err) or nil,
+    second_judge = adapter and require("straps_classifier.second_judge").status(cfg.best_effort, cfg) or nil,
   }
 end
 
@@ -265,6 +270,12 @@ function M.status_report()
   else
     lines[#lines + 1] = "api key:   MISSING; calls requiring an assessment are denied: " .. s.api_key_error
     level = math.max(level, vim.log.levels.WARN)
+  end
+  local judge = s.second_judge
+  if judge then
+    lines[#lines + 1] = "2nd judge: " .. judge.name .. " (" .. judge.model .. ")" .. (judge.api_key and "" or "; NO LOGIN: risky calls are denied. "
+      .. "Log in with :StrapsLogin " .. judge.name .. " or set best_effort.second_judge = false")
+    if not judge.api_key then level = math.max(level, vim.log.levels.WARN) end
   end
   return lines, level, s
 end

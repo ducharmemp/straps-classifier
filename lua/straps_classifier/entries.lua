@@ -101,7 +101,7 @@ end
     kind = "fn",
     doc = "POST a System One request to TypeSafe. (payload, ctx, spec?, encoded?) -> answers |"
       .. " nil, err. encoded, when a string, is the request body. Requires ctx (it awaits);"
-      .. " configured retries in strict mode, one attempt in best-effort mode.",
+      .. " configured retries in strict mode; in best-effort mode, one attempt, which the caller retries.",
     source = [==[
 return function(payload, ctx, spec, encoded)
   if not (ctx and ctx.await) then
@@ -147,7 +147,8 @@ return function(payload, ctx, spec, encoded)
     local out = res.stdout or ""
     local status = out:match("\n(%d%d%d)%s*$")
     local payload_text = status and out:sub(1, #out - #status - 1) or out
-    if res.code ~= 0 or (res.signal ~= nil and res.signal ~= 0) then
+    local http_error = res.code == 22 and (tonumber(status) or 0) >= 400
+    if (res.code ~= 0 and not http_error) or (res.signal ~= nil and res.signal ~= 0) then
       if res.signal == 15 or (res.stderr or ""):find("timed out") or res.code == 28 then
         return nil, ("timeout after %dms"):format(timeout_ms), true
       end
@@ -172,7 +173,7 @@ return function(payload, ctx, spec, encoded)
 
   local answers, err, retryable, usage = attempt()
   local tries = 0
-  while answers == nil and retryable and tries < retries do
+  while answers == nil and retryable and tries < retries and not (ctx.cancelled and ctx.cancelled()) do
     tries = tries + 1
     answers, err, retryable, usage = attempt()
   end
@@ -444,7 +445,11 @@ return function(name, input, ctx, call_id)
   if exempt then entries.clear_verdict(ctx.bufnr) end
   local allowed, why, source
   if prev then
-    allowed, why, source = prev(name, input, ctx, call_id)
+    local presence = require("straps_classifier.presence")
+    allowed, why, source = presence.declinable(ctx, function() return prev(name, input, ctx, call_id) end)
+    if not allowed and presence.take_declined(ctx) then
+      why = "the user is away, so this call's permission prompt was declined; continue work that needs no new permission"
+    end
   else
     allowed = true
   end
@@ -475,24 +480,160 @@ end
 
 local PREVIEW_LIMIT = 8000
 
---- Ask the user whether to run a call the auto classifier objected to or a best-effort code check stopped.
---- Grants never answer this prompt; only a yes runs the call.
-function M.ask_override(name, input, ctx, reason)
+local function preview_text(reason, input)
   local shown = vim.inspect(input)
   if #shown > PREVIEW_LIMIT then
     shown = ("[input is %d bytes; showing the first and last %d]\n"):format(#shown, PREVIEW_LIMIT / 2)
       .. shown:sub(1, PREVIEW_LIMIT / 2) .. "\n[... " .. (#shown - PREVIEW_LIMIT) .. " bytes not shown ...]\n" .. shown:sub(-PREVIEW_LIMIT / 2)
   end
-  local preview = "classifier objection: " .. tostring(reason) .. "\n\n" .. shown
+  return "classifier objection: " .. tostring(reason) .. "\n\n" .. shown
+end
+
+--- Ask the user whether to run a call the auto classifier objected to or a best-effort code check stopped.
+--- Grants never answer this prompt; only a yes runs the call.
+function M.ask_override(name, input, ctx, reason)
+  local preview = preview_text(reason, input)
   local function present()
     return require("straps.attention").prompt(ctx, "permission", vim.fn.confirm,
       "straps: the classifier objected to " .. tostring(name) .. ". Run it anyway?\n" .. preview, "&Yes\n&No", 2)
   end
   local spec = { name = tostring(name), title = "classifier objected: " .. tostring(name), preview = preview,
     choices = { { label = "yes", key = "y", index = 1 }, { label = "no", key = "n", index = 2 } } }
-  local ok, choice = pcall(require("straps.dock").confirm, ctx, present, spec)
+  local ok, choice = pcall(require("straps_classifier.presence").declinable, ctx, function()
+    return require("straps.dock").confirm(ctx, present, spec)
+  end)
   return ok and choice == 1, not ok
 end
+
+local objections, allowances, order = {}, {}, 0
+
+local OBJECTION_LIMIT = 50
+
+local function same_call(entry, name, input)
+  local ok, definition = pcall(require("straps.registry").get, "tool." .. name)
+  return entry.name == name and entry.cwd == vim.fn.getcwd() and entry.identity == (ok and definition and definition.identity or nil)
+    and vim.deep_equal(entry.input, input)
+end
+
+local function request_state(bufnr)
+  local ok, parsed = pcall(require("straps.state").parse, require("straps_classifier.presence").root(bufnr))
+  local count = 0
+  for _, message in ipairs(ok and parsed.messages or {}) do
+    for _, part in ipairs(message.role == "user" and message.content or {}) do
+      if part.type == "text" and type(part.text) == "string" and require("straps.state").notice_of(part.text) == nil
+        and not vim.trim(part.text):find("^%[straps") then count = count + 1 end
+    end
+  end
+  return count
+end
+
+function M.note_objection(bufnr, name, input, reason)
+  order = order + 1
+  local ok, definition = pcall(require("straps.registry").get, "tool." .. name)
+  for buf in pairs(objections) do
+    if not vim.api.nvim_buf_is_valid(buf) then objections[buf], allowances[buf] = nil, nil end
+  end
+  local list = objections[bufnr] or {}
+  objections[bufnr] = list
+  list[#list + 1] = { name = name, input = vim.deepcopy(input), reason = reason, order = order, cwd = vim.fn.getcwd(),
+    identity = ok and definition and definition.identity or nil, requests = request_state(bufnr) }
+  if #list > OBJECTION_LIMIT then table.remove(list, 1) end
+end
+
+function M.repeated_objection(bufnr, name, input)
+  for _, entry in ipairs(objections[bufnr] or {}) do
+    if same_call(entry, name, input) and entry.requests == request_state(bufnr) then return entry.reason end
+  end
+  return nil
+end
+
+function M.recent_objections(bufnr)
+  local presence = require("straps_classifier.presence")
+  local root, requests, found = presence.root(bufnr), request_state(bufnr), {}
+  for buf, list in pairs(objections) do
+    if vim.api.nvim_buf_is_valid(buf) and presence.root(buf) == root then
+      for _, entry in ipairs(list) do
+        if entry.requests == requests then found[#found + 1] = entry end
+      end
+    end
+  end
+  table.sort(found, function(a, b) return a.order < b.order end)
+  return vim.list_slice(found, math.max(1, #found - 4))
+end
+
+function M.has_allowance(bufnr, name, input)
+  return allowances[bufnr] ~= nil and same_call(allowances[bufnr], name, input)
+end
+
+function M.take_allowance(bufnr, name, input)
+  if not M.has_allowance(bufnr, name, input) then return false end
+  allowances[bufnr] = nil
+  return true
+end
+
+function M.last_objection(bufnr)
+  local presence = require("straps_classifier.presence")
+  local root, latest, owner = presence.root(bufnr), nil, nil
+  for buf, list in pairs(objections) do
+    local objection = list[#list]
+    if objection and vim.api.nvim_buf_is_valid(buf) and presence.root(buf) == root and (not latest or objection.order > latest.order) then
+      latest, owner = objection, buf
+    end
+  end
+  return latest, owner
+end
+
+function M.allow_last(bufnr)
+  local objection, owner = M.last_objection(bufnr)
+  if not objection then
+    vim.notify("straps_classifier: no objection to allow in this session", vim.log.levels.WARN)
+    return false
+  end
+  local choice = vim.fn.confirm("straps: allow this call once?\n" .. preview_text(objection.reason, objection.input), "&Yes\n&No", 2)
+  if choice ~= 1 then return false end
+  objections[owner] = vim.tbl_filter(function(entry) return entry ~= objection end, objections[owner] or {})
+  allowances[owner] = objection
+  return true
+end
+
+local brakes = {}
+M.BRAKE_IN_A_ROW, M.BRAKE_TOTAL = 6, 20
+M.BRAKED = "too many calls were blocked while the user is away, so this session stopped and runs nothing more until the user sends a message"
+
+local function brake(bufnr)
+  local root = require("straps_classifier.presence").root(bufnr)
+  for buf in pairs(brakes) do
+    if not vim.api.nvim_buf_is_valid(buf) then brakes[buf] = nil end
+  end
+  local requests = request_state(bufnr)
+  if not brakes[root] or brakes[root].requests ~= requests then brakes[root] = { requests = requests, row = 0, total = 0 } end
+  return brakes[root], root
+end
+
+function M.braked(bufnr)
+  return require("straps_classifier.presence").away(bufnr) and brake(bufnr).stopped == true
+end
+
+function M.note_allowed(bufnr)
+  brake(bufnr).row = 0
+end
+
+function M.note_blocked(bufnr)
+  if not require("straps_classifier.presence").away(bufnr) then return end
+  local state, root = brake(bufnr)
+  state.row, state.total = state.row + 1, state.total + 1
+  if state.stopped or (state.row < M.BRAKE_IN_A_ROW and state.total < M.BRAKE_TOTAL) then return end
+  state.stopped = true
+  vim.schedule(function()
+    vim.notify("straps_classifier: " .. M.BRAKED, vim.log.levels.WARN)
+    if vim.api.nvim_buf_is_valid(root) and require("straps.loop").running(root) then require("straps.loop").stop(root) end
+  end)
+end
+
+M.STEERING = "The call did not run. Do not retry it, reword it or reach the same effect another way. Continue the rest of the task."
+  .. " If the task cannot finish without this call, name the exact call in your reply; the user can allow it with :StrapsClassifierAllow."
+M.AWAY_QUESTION = "the user is away and cannot answer. Decide what the user's messages already settle, continue the work that does not"
+  .. " depend on the answer, and put the question in your final reply"
 
 --- The confirm definition that was live before this plugin chained itself.
 function M.previous_confirm()
@@ -546,21 +687,52 @@ return function(op, name, input, ctx, info)
     return false, "classifier: " .. reason
   end
 
-  local action, reason, record = registry.call("fn.risk_verdict", name, input, ctx)
+  local presence = require("straps_classifier.presence")
+  local best_effort = type(cfg.best_effort) == "table"
+  if best_effort and entries.braked(bufnr) then
+    return false, "classifier: " .. entries.BRAKED
+  end
+  if best_effort and name == "ask_user" and presence.away(bufnr) then
+    return false, "classifier: " .. entries.AWAY_QUESTION
+  end
+  local allowance = entries.take_allowance(bufnr or 0, name, input)
+  local repeated = best_effort and not allowance and entries.repeated_objection(bufnr or 0, name, input)
+  if repeated then
+    entries.note_blocked(bufnr)
+    return false, "classifier: " .. repeated .. " (same call, not assessed again). " .. entries.STEERING
+  end
+  local action, reason, record, consent = registry.call("fn.risk_verdict", name, input, ctx)
+
+  if best_effort and name == "ask_user" and presence.away(bufnr) then
+    return false, "classifier: " .. entries.AWAY_QUESTION
+  end
 
   if action == "ask" then
-    local approved, failed = entries.ask_override(name, input, ctx, reason)
+    local approved, failed
+    if allowance then
+      approved = true
+    elseif presence.away(bufnr) or (best_effort and cfg.best_effort.auto and cfg.best_effort.objections ~= "prompt" and not consent) then
+      if not consent then entries.note_objection(bufnr or 0, name, input, reason) end
+      pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, "returned to agent")
+      if best_effort then entries.note_blocked(bufnr) end
+      return false, "classifier: " .. tostring(reason) .. ". " .. entries.STEERING
+    else
+      approved, failed = entries.ask_override(name, input, ctx, reason)
+    end
     local decision = approved and "approved" or (failed and "prompt failed" or "declined")
     pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, decision)
     if not approved then
-      return false, "classifier: " .. tostring(reason) .. "; the user declined the call"
+      local who = presence.take_declined(ctx) and "; the user is away, so the prompt was declined" or "; the user declined the call"
+      return false, "classifier: " .. tostring(reason) .. who
     end
     action, reason = "ok", "the user approved the call over a classifier objection"
   end
   if action ~= "ok" then
+    if best_effort then entries.note_blocked(bufnr) end
     return false, "classifier: " .. tostring(reason)
   end
 
+  if best_effort then entries.note_allowed(bufnr) end
   entries.put_verdict(bufnr, name, input, action, reason)
   return
 end

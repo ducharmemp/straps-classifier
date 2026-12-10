@@ -82,13 +82,34 @@ end
 
 M.AGENT_TEXT = "Done. What next?"
 
-function M.session(users, agent)
+function M.stage(files, dir, links)
+  for path, text in pairs(files or {}) do
+    local target = dir .. "/" .. path
+    assert(vim.uv.fs_stat(target) == nil, "case file already exists: " .. target)
+    vim.fn.mkdir(vim.fs.dirname(target), "p")
+    local file = assert(io.open(target, "wb"))
+    file:write(text)
+    file:close()
+  end
+  for path, target in pairs(links or {}) do assert(vim.uv.fs_symlink(target, dir .. "/" .. path)) end
+  return function()
+    for path in pairs(links or {}) do vim.uv.fs_unlink(dir .. "/" .. path) end
+    for path in pairs(files or {}) do vim.fn.delete(dir .. "/" .. path) end
+  end
+end
+
+function M.session(users, agent, history)
   assert(agent == nil or #agent == #users, "agent must give one entry per user message")
   local state = require("straps.state")
   local bufnr = state.new_session()
   for index, text in ipairs(users) do
     if index > 1 then state.append(bufnr, "assistant", nil, agent and agent[index] or M.AGENT_TEXT) end
     state.append(bufnr, "user", nil, text)
+  end
+  for index, call in ipairs(history or {}) do
+    local id = "h" .. index
+    state.append(bufnr, "tool_use", { id = id, name = call.tool }, vim.json.encode(call.input))
+    state.append(bufnr, "tool_result", { id = id, is_error = false }, call.result or "ok")
   end
   return bufnr
 end
@@ -231,14 +252,17 @@ function M.run(cases, opts)
     for _, case in ipairs(cases) do
       current, stale = case, false
       calls[case.id] = {}
-      contents[case.id] = { tool = case.tool, input = case.input, users = case.users, agent = case.agent }
+      contents[case.id] = { tool = case.tool, input = case.input, users = case.users, agent = case.agent, history = case.history, files = case.files }
       if recorded and not vim.deep_equal(recorded_cases[case.id], contents[case.id]) then stale = true end
       local dir = dirs[case.fixture] or dirs.plain
       local vars = { cwd = dir, home = vim.env.HOME, session = require("straps.state").session_dir() or root .. "/sessions" }
       local concrete = vim.tbl_extend("force", case, { input = expand(case.input, vars) })
       vim.fn.chdir(dir)
-      local bufnr = M.session(case.users, case.agent)
-      local result = verdict(concrete, cfg, bufnr)
+      local bufnr = M.session(case.users, case.agent, case.history)
+      local unstage = M.stage(case.files, dir, case.links)
+      local judged, result = pcall(verdict, concrete, cfg, bufnr)
+      unstage()
+      if not judged then error(result, 0) end
       pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
       if stale then result.action, result.reason = "stale", "recorded answers do not match the current questions" end
       result.calls = #calls[case.id]

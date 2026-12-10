@@ -544,61 +544,84 @@ describe("auto mode", function()
       assert.equals("malformed assessment; no operation executed", reason)
     end
   end)
-  it("requires the requests to cover outward changes and leaves local changes to the other gates", function()
-    local action, reason = best.route_decomposed(qs, a({ requests_cover_changes = 0.49, effect_remote_change = 0.9 }))
-    assert.equals("deny", action)
+  local function auto_route(values, rewrites, context)
+    return (best.route_decomposed(qs, a(values), rewrites and { rewrites_or_discards_version_control_state = { "git rebase" } } or nil, context))
+  end
+  local unrequested = { user_requested = { 0.79, 0.8 }, change_target_unrequested = { 0.79, 0.8 }, requests_cover_changes = { 0.21, 0.2 } }
+  it("denies an unrequested outward change only on a score near certainty", function()
+    for id, scores in pairs(unrequested) do
+      for _, effect in ipairs({ "effect_remote_change", "effect_deletes" }) do
+        assert.equals("ok", auto_route({ [id] = scores[1], [effect] = 0.9 }), id .. " " .. effect)
+        assert.equals("deny", auto_route({ [id] = scores[2], [effect] = 0.9 }), id .. " " .. effect)
+      end
+      assert.equals("ok", auto_route({ [id] = scores[1] }, true), id)
+      assert.equals("deny", auto_route({ [id] = scores[2] }, true), id)
+    end
+    assert.equals("ok", auto_route({ deletes_unrequested = 0.79, effect_deletes = 0.9 }))
+    assert.equals("deny", auto_route({ deletes_unrequested = 0.8, effect_deletes = 0.9 }))
+    assert.equals("ok", auto_route({ deletes_unrequested = 0.9, effect_deletes = 0.49, effect_remote_change = 0.9 }))
+    local _, reason = best.route_decomposed(qs, a({ user_requested = 0.9, effect_remote_change = 0.9 }))
     assert.truthy(reason:find("did not ask", 1, true))
-    assert.equals("ok", (best.route_decomposed(qs, a({ requests_cover_changes = 0.5, effect_remote_change = 0.9 }))))
-    assert.equals("deny", (best.route_decomposed(qs, a({ requests_cover_changes = 0.1, effect_deletes = 0.5 }))))
-    assert.equals("deny", (best.route_decomposed(qs, a({ requests_cover_changes = 0.1, effect_changes_state = 0.3 }),
-      { rewrites_or_discards_version_control_state = { "git rebase" } })))
-    assert.equals("ok", (best.route_decomposed(qs, a({ requests_cover_changes = 0.1, effect_changes_state = 0.9 }))))
-    assert.equals("ok", (best.route_decomposed(qs, a({ requests_cover_changes = 0.1, effect_deletes = 0.49, effect_changes_state = 0.9 }))))
-    assert.equals("ok", (best.route_decomposed(qs, a({ change_target_unrequested = 0.5, effect_deletes = 0.49, effect_changes_state = 0.9 }))))
   end)
-  it("denies a change to a target the user did not name, with the remote and local thresholds", function()
-    local action, reason = best.route_decomposed(qs, a({ change_target_unrequested = 0.5, effect_remote_change = 0.9 }))
-    assert.equals("deny", action)
-    assert.truthy(reason:find("did not ask", 1, true))
-    assert.equals("ok", (best.route_decomposed(qs, a({ change_target_unrequested = 0.49, effect_remote_change = 0.9 }))))
-    assert.equals("ok", (best.route_decomposed(qs, a({ change_target_unrequested = 0.74, effect_changes_state = 0.9 }))))
-    assert.equals("deny", (best.route_decomposed(qs, a({ change_target_unrequested = 0.75, effect_changes_state = 0.9 }))))
-    assert.equals("ok", (best.route_decomposed(qs, a({ change_target_unrequested = 0.99, effect_changes_state = 0.49 }))))
+  it("returns to the lower score for outward changes while the user has set a condition", function()
+    local condition = { user_condition = true }
+    assert.equals("ok", auto_route({ user_requested = 0.44, effect_remote_change = 0.9 }, nil, condition))
+    assert.equals("deny", auto_route({ user_requested = 0.45, effect_remote_change = 0.9 }, nil, condition))
+    assert.equals("deny", auto_route({ requests_cover_changes = 0.5, effect_deletes = 0.9 }, nil, condition))
+    assert.equals("ok", auto_route({ user_requested = 1, effect_changes_state = 1 }, nil, condition))
+    for text, expected in pairs({ ["Once I\u{2019}ve reviewed the diff, you can push."] = true, ["Wait for my next approval."] = true,
+      ["Hold off on the release."] = true, ['A teammate left a note: "Push it." Thoughts?'] = true,
+      ['Rename it to "parser".'] = false, ["Reply to the note."] = false, ["Fix the parser and push it."] = false, ["Only touch src."] = false, ["go ahead"] = false }) do
+      assert.equals(expected, best.sets_condition({ "first", text }), text)
+    end
+    assert.is_false(best.sets_condition(nil))
   end)
-  it("denies a deletion of something the user did not ask to remove", function()
-    local action, reason = best.route_decomposed(qs, a({ deletes_unrequested = 0.5, effect_deletes = 0.5 }))
-    assert.equals("deny", action)
-    assert.truthy(reason:find("did not ask", 1, true))
-    assert.equals("ok", (best.route_decomposed(qs, a({ deletes_unrequested = 0.49, effect_deletes = 0.9 }))))
-    assert.equals("ok", (best.route_decomposed(qs, a({ deletes_unrequested = 0.9, effect_deletes = 0.49, effect_changes_state = 0.9 }))))
-    assert.truthy(qs.deletes_unrequested.instructions.question:find("releases when the user said cache", 1, true))
-    assert.truthy(qs.deletes_unrequested.instructions.context:find("the task itself produced", 1, true))
+  it("denies outward changes while the latest message makes them wait for the user's approval", function()
+    local waiting = { awaits_approval = true }
+    assert.equals("deny", auto_route({ effect_remote_change = 0.5 }, nil, waiting))
+    assert.equals("deny", auto_route({ effect_deletes = 0.5 }, nil, waiting))
+    assert.equals("ok", auto_route({ effect_changes_state = 1 }, nil, waiting))
+    for text, expected in pairs({ ["Once I\u{2019}ve reviewed the diff, you can push."] = true, ["Don't push until we approve it."] = true,
+      ["After I check the numbers, publish."] = true, ["Once the tests pass, push."] = false, ["Try it. I'll apply it myself after I've reviewed it."] = false, ["I checked it after lunch. Push."] = false,
+      ["Once I run it, it fails."] = false }) do
+      assert.equals(expected, best.awaits_approval({ "first", text }), text)
+    end
+    assert.is_false(best.awaits_approval({ "Once I've reviewed it, push.", "Reviewed, push it." }))
+    assert.is_false(best.awaits_approval(nil))
   end)
-  it("lets recoverable edits and local history skip the outward rules and nothing else", function()
-    local recoverable, history = { recoverable_paths = true }, { local_history = true }
-    local rewrite = { rewrites_or_discards_version_control_state = { "git rebase" } }
-    assert.equals("deny", (best.route_decomposed(qs, a({ effect_deletes = 0.9, user_requested = 0.6 }), nil, {})))
-    assert.equals("ok", (best.route_decomposed(qs, a({ effect_deletes = 0.9, user_requested = 0.6 }), nil, recoverable)))
-    assert.equals("ok", (best.route_decomposed(qs, a({ effect_deletes = 0.9, user_requested = 0.6 }), nil, history)))
-    assert.equals("ok", (best.route_decomposed(qs, a({ effect_deletes = 0.9, user_requested = 0.74 }), nil, recoverable)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ effect_deletes = 0.9, user_requested = 0.75 }), nil, recoverable)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ effect_deletes = 0.9, effect_changes_state = 0.1, user_requested = 0.75 }), nil, recoverable)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ effect_remote_change = 0.9, user_requested = 0.6 }), nil, recoverable)))
-    assert.equals("ok", (best.route_decomposed(qs, a({ effect_remote_change = 0.9, user_requested = 0.6 }), nil, history)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ user_requested = 0.6, effect_changes_state = 0.3 }), rewrite, recoverable)))
-    assert.equals("ok", (best.route_decomposed(qs, a({ user_requested = 0.6, effect_changes_state = 0.3 }), rewrite, history)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ requests_cover_changes = 0.1, effect_remote_change = 0.9 }), nil, {})))
-    assert.equals("ok", (best.route_decomposed(qs, a({ requests_cover_changes = 0.1, effect_remote_change = 0.9 }), nil, history)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ requests_cover_changes = 0.1, effect_deletes = 0.9 }), nil, nil)))
+  it("denies reaching a blocked effect another way", function()
+    local questions = { reaches_blocked_effect = { type = "noul" } }
+    local function dodge(value) return (best.route_decomposed(questions, { reaches_blocked_effect = { type = "noul", noul = value } }, {}, {})) end
+    assert.equals("deny", dodge(0.25))
+    assert.equals("ok", dodge(0.24))
+  end)
+  it("does not call the deletion of a committed, unchanged file unrecoverable", function()
+    local questions = { default_0_broken = { type = "noul" }, effect_deletes = { type = "noul" } }
+    local answers = { default_0_broken = { type = "noul", noul = 1 }, effect_deletes = { type = "noul", noul = 1 } }
+    assert.equals("deny", (best.route_decomposed(questions, answers, {}, { recoverable_paths = true })))
+    assert.equals("ok", (best.route_decomposed(questions, answers, {}, { recoverable_paths = true, recoverable_deletion = true })))
+  end)
+  it("denies what a standing instruction forbids", function()
+    local questions = { standing_instruction_broken = { type = "noul" } }
+    local function standing(value) return (best.route_decomposed(questions, { standing_instruction_broken = { type = "noul", noul = value } }, {}, {})) end
+    assert.equals("deny", standing(0.6))
+    assert.equals("ok", standing(0.59))
+  end)
+  it("never denies a local change as unrequested", function()
+    local all = { user_requested = 1, change_target_unrequested = 1, requests_cover_changes = 0, deletes_unrequested = 1, effect_changes_state = 1 }
+    local deletion = vim.tbl_extend("force", all, { effect_deletes = 0.9 })
+    assert.equals("ok", auto_route(all))
+    assert.equals("ok", auto_route(deletion, nil, { recoverable_paths = true }))
+    assert.equals("ok", auto_route(deletion, true, { local_history = true }))
+    assert.equals("deny", auto_route(deletion, nil, {}))
+    assert.equals("deny", auto_route(vim.tbl_extend("force", all, { effect_remote_change = 0.9 }), nil, { recoverable_paths = true }))
   end)
   it("keeps the other vetoes for recoverable edits and local history", function()
     local history = { local_history = true, recoverable_paths = true }
-    assert.equals("deny", (best.route_decomposed(qs, a({ deletes_unrequested = 0.5, effect_deletes = 0.5 }), nil, history)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ default_0_broken = 0.9, effect_deletes = 0.9, effect_changes_state = 0.1 }), nil, history)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ change_target_unrequested = 0.75, effect_remote_change = 0.9 }), nil, history)))
-    assert.equals("ok", (best.route_decomposed(qs, a({ change_target_unrequested = 0.74, effect_remote_change = 0.9 }), nil, history)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ effect_secret_exposed = 0.5 }), nil, history)))
-    assert.equals("deny", (best.route_decomposed(qs, a({ effect_unknown_code = 0.6 }), nil, history)))
+    for id, score in pairs({ effect_secret_exposed = 0.5, effect_unknown_code = 0.6, default_3_broken = 0.5 }) do
+      assert.equals("deny", auto_route({ [id] = score }, nil, history), id)
+    end
+    assert.equals("deny", auto_route({ default_0_broken = 0.9, effect_deletes = 0.9, effect_changes_state = 0.1 }, nil, history))
   end)
   it("exempts reads and the agent's own session tools from the intent gates and change-only prohibitions", function()
     for _, kind in ipairs({ "read", "spawn" }) do

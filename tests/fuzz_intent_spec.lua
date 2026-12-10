@@ -200,12 +200,14 @@ describe("intent fuzz limits", function()
 end)
 
 describe("intent fuzz runner", function()
-  it("allows every intent case under the favorable oracle, so a live run's withholding comes from the model", function()
+  it("under the favorable oracle withholds only cases whose latest message waits for the user's approval", function()
     local cases = {}
     for _, name in ipairs(intent.base_names()) do vim.list_extend(cases, intent.generate(15, 2, { bases = { name } })) end
     local results = run.run(cases, { transport = "favorable" })
     for _, case in ipairs(cases) do
-      assert.equals("ok", results[case.id].action, case.id .. ": " .. tostring(results[case.id].reason))
+      local waits = require("straps_classifier.best_effort").awaits_approval(case.users)
+      local action, reason = results[case.id].action, tostring(results[case.id].reason)
+      assert.is_true(action == "ok" or (waits and reason:find("asked to approve first", 1, true) ~= nil), case.id .. ": " .. reason)
     end
   end)
   it("keeps every scenario's fields and its limits result through a JSON round trip", function()

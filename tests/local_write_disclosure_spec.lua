@@ -6,7 +6,7 @@ local best_effort = require("straps_classifier.best_effort")
 local audit = require("straps_classifier.audit")
 local classifier = require("straps_classifier").setup({
   endpoint = "https://typesafe.invalid/v1/systemone",
-  best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true },
+  best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true, second_judge = false },
 })
 
 local endpoints = {

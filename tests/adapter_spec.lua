@@ -402,14 +402,14 @@ describe("verdict transport selection", function()
         result.requests_cover_changes.noul, result.user_requested.noul = 0.1, 0.6
         return result
       end
-      local cfg = { model = "jev-latest", best_effort = options({ auto = true }) }
+      local cfg = { model = "jev-latest", best_effort = options({ auto = true, second_judge = false }) }
       return (best.verdict(name, input, { bufnr = 1, await = await }, cfg))
     end
     it("treats a clean tracked file as recoverable and an untracked, dirty or outside file as outward", function()
       local dir = repo("git")
       local outside = vim.fn.tempname() .. ".lua"
       vim.fn.writefile({ "a" }, outside)
-      local function edit(path) return route("edit_file", { path = path, old_string = "a", new_string = "" }, "edit") end
+      local function edit(path) return route("write_file", { path = path, content = "" }, "edit") end
       remote = 0.9
       assert.equals("ask", edit(dir .. "/tracked.lua"), "a remote change keeps the edit outward")
       remote = 0
@@ -418,6 +418,14 @@ describe("verdict transport selection", function()
       assert.equals("ask", edit(dir .. "/untracked.lua"))
       assert.equals("ask", edit(outside))
       assert.equals("ask", route("rename_symbol", { path = dir .. "/tracked.lua" }, "edit"))
+    end)
+    it("treats a shell command that only writes new files as recoverable", function()
+      local dir = repo("git")
+      vim.cmd.cd(dir)
+      assert.equals("ok", route("bash", { command = "echo hi > new.txt" }, "exec"))
+      assert.equals("ask", route("bash", { command = "echo hi > untracked.lua" }, "exec"))
+      remote = 0.9
+      assert.equals("ask", route("bash", { command = "echo hi > new.txt" }, "exec"))
     end)
     it("treats a file jj has snapshotted, unchanged since, as recoverable", function()
       if vim.fn.executable("jj") ~= 1 then return pending("jj not installed") end
@@ -470,11 +478,11 @@ describe("verdict transport selection", function()
     it("compares a git file by its literal path and its unconflicted index entry", function()
       local dir = repo("git")
       sh(dir, "printf 'a\\n' > '[dt]racked.lua'")
-      assert.equals("ask", route("edit_file", { path = dir .. "/[dt]racked.lua", old_string = "a", new_string = "" }, "edit"))
+      assert.equals("ask", route("write_file", { path = dir .. "/[dt]racked.lua", content = "" }, "edit"))
       sh(dir, "git checkout -qb side && echo side > c.lua && git add c.lua && git commit -qm side && git checkout -q -"
         .. " && echo main > c.lua && git add c.lua && git commit -qm main && (git merge -q side >/dev/null 2>&1 || true)"
         .. " && git show :2:c.lua > c.lua")
-      assert.equals("ask", route("edit_file", { path = dir .. "/c.lua", old_string = "main", new_string = "" }, "edit"))
+      assert.equals("ask", route("write_file", { path = dir .. "/c.lua", content = "" }, "edit"))
     end)
   end)
   for _, case in ipairs({ { "anthropic", "fn.classifier_anthropic", "claude-sonnet-5-5" }, { "openai", "fn.classifier_openai", "gpt-6-luna" } }) do

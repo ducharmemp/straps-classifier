@@ -44,7 +44,7 @@ function M.validate(value)
 end
 
 function M.resolve(options, cfg)
-  local value = (options and options.adapter) or { name = "typesafe" }
+  local value = (options and (options.first_judge or options.adapter)) or { name = "typesafe" }
   local spec = vim.tbl_extend("force", vim.deepcopy(DEFAULTS[value.name]), value)
   if spec.name == "typesafe" and value.model == nil and cfg and type(cfg.model) == "string" then spec.model = cfg.model end
   return spec

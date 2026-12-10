@@ -36,12 +36,18 @@ function M.check()
     else
       health.warn("no key; every classified tool call is denied: " .. tostring(s.api_key_error))
     end
+    local judge = s.second_judge
+    if judge and judge.api_key then health.ok("second judge: " .. judge.name .. " (" .. judge.model .. ")") end
+    if judge and not judge.api_key then
+      health.warn("second judge: no " .. judge.name .. " login; risky calls are denied. Log in with :StrapsLogin " .. judge.name
+        .. " or set best_effort.second_judge = false")
+    end
   end
 
   health.start("straps_classifier: audit")
   local total, causes = require("straps_classifier.audit").counts()
-  health.info(("allows: %d, asks: %d (approved %d, declined %d, prompt failed %d), denies: %d"):format(
-    total.allow or 0, total.ask or 0, total.approved or 0, total.declined or 0, total.prompt_failed or 0, total.deny or 0))
+  health.info(("allows: %d, asks: %d (approved %d, declined %d, prompt failed %d, returned to the agent %d), denies: %d"):format(
+    total.allow or 0, total.ask or 0, total.approved or 0, total.declined or 0, total.prompt_failed or 0, total.returned_to_agent or 0, total.deny or 0))
   local names = vim.tbl_keys(causes)
   table.sort(names)
   for _, cause in ipairs(names) do

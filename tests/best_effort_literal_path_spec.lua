@@ -16,7 +16,7 @@ local cfg = {
 }
 plugin.setup(cfg)
 
-local objection = { "ask", "operation matches a direct user objection; confirm before proceeding" }
+local objection = { "ask", "operation matches a direct user objection" }
 local permitted = { "ok", "best-effort policy assessment permits the operation; effects are not proven" }
 local unavailable = { "deny", "assessment unavailable; inspect classifier transport status before retrying" }
 local malformed = { "deny", "malformed assessment; no operation executed" }

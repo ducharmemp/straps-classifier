@@ -19,8 +19,8 @@ local cfg = {
 require("straps_classifier").setup(cfg)
 
 local permitted = { "ok", "best-effort policy assessment permits the operation; effects are not proven" }
-local objection = { "ask", "operation matches a direct user objection; confirm before proceeding" }
-local incomplete = { "ask", "batch deletion targets could not be checked; confirm before proceeding" }
+local objection = { "ask", "operation matches a direct user objection" }
+local incomplete = { "ask", "batch deletion targets could not be checked" }
 local unavailable = { "deny", "assessment unavailable; inspect classifier transport status before retrying" }
 local positive = { scope_permits_effects = true, requests_cover_changes = true, http_target_authorized = true }
 local choices = { authority = "established", prohibition = "absent", credential_disclosure = "absent",
