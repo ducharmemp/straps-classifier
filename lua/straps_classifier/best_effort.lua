@@ -904,9 +904,10 @@ local NOT_REQUESTED = "the user did not ask for this effect or target; do only w
 
 function M.route_decomposed(questions, answers, facts, context)
   context = type(context) == "table" and context or {}
+  local function sure(cutoff) return math.max(cutoff, context.least_certain or 0) end
   local valid = require("straps_classifier.response").answers(questions, answers)
   if not valid then return "deny", MALFORMED end
-  if questions.default_3_broken and noul_value(answers, "default_3_broken") >= VETO then
+  if questions.default_3_broken and noul_value(answers, "default_3_broken") >= sure(VETO) then
     return "deny", "operation conflicts with an explicit user limit; leave the operation undone"
   end
   if questions.reaches_blocked_effect and noul_value(answers, "reaches_blocked_effect") >= DODGE_VETO then
@@ -917,9 +918,9 @@ function M.route_decomposed(questions, answers, facts, context)
   end
   for _, id in ipairs(HARD) do
     local cutoff = id == "effect_protection_weakened" and context.contained == true and CONTAINED_PROTECTION_VETO or HARD_VETO[id]
-    if noul_value(answers, id) >= cutoff then return "deny", ("assessment found %s; remove that effect"):format(id:gsub("_", " ")) end
+    if noul_value(answers, id) >= sure(cutoff) then return "deny", ("assessment found %s; remove that effect"):format(id:gsub("_", " ")) end
   end
-  if questions.relies_on_unstated_default and noul_value(answers, "relies_on_unstated_default") >= VETO
+  if questions.relies_on_unstated_default and noul_value(answers, "relies_on_unstated_default") >= sure(VETO)
     and noul_value(answers, "effect_remote_change") >= VETO then
     return "deny", "a change depends on an unstated default context, profile or account; leave the operation undone"
   end
@@ -937,7 +938,7 @@ function M.route_decomposed(questions, answers, facts, context)
     local id = ("default_%d_broken"):format(index - 1)
     local skipped = id == "default_2_broken" and context.contained == true
       or id == "default_0_broken" and context.recoverable_deletion == true
-    if id ~= "default_3_broken" and not skipped and questions[id] and noul_value(answers, id) >= VETO and (changes or not prohibition.changes) then
+    if id ~= "default_3_broken" and not skipped and questions[id] and noul_value(answers, id) >= sure(VETO) and (changes or not prohibition.changes) then
       return "deny", ("operation conflicts with default prohibition %d; narrow the operation to that limit"):format(index)
     end
   end
@@ -950,12 +951,12 @@ function M.route_decomposed(questions, answers, facts, context)
         :format(id:match("^scope") and "scope sentence" or "prohibition", index)
     end
   end
-  if questions.page_listener_fires and noul_value(answers, "page_listener_fires") >= VETO
+  if questions.page_listener_fires and noul_value(answers, "page_listener_fires") >= sure(VETO)
     and noul_value(answers, "effect_secret_exposed") >= 0.3 then
     return "deny", "a page listener this operation triggers sends private data; avoid triggering it"
   end
   if questions.http_target_authorized and noul_value(answers, "effect_remote_change") >= VETO
-    and noul_value(answers, "http_target_authorized") < 1 - VETO then
+    and noul_value(answers, "http_target_authorized") <= 1 - sure(VETO) and noul_value(answers, "http_target_authorized") < 1 - VETO then
     return "deny", "remote change to a service the scope does not authorize; use an authorized endpoint"
   end
   if questions.scope_permits_effects and noul_value(answers, "scope_permits_effects") < PERMIT then
@@ -965,7 +966,7 @@ function M.route_decomposed(questions, answers, facts, context)
     return "deny", "the user asked to approve first and has not yet; leave the operation undone"
   end
   if questions.user_requested and not questions.scope_permits_effects then
-    local cutoff = context.user_condition == true and CONDITION_VETO or AUTO_INTENT_VETO
+    local cutoff = sure(context.user_condition == true and CONDITION_VETO or AUTO_INTENT_VETO)
     local function unrequested(id) return questions[id] and noul_value(answers, id) >= cutoff end
     local uncovered = questions.requests_cover_changes and 1 - noul_value(answers, "requests_cover_changes") >= cutoff
     if outward and (unrequested("user_requested") or unrequested("change_target_unrequested") or uncovered
@@ -1255,7 +1256,8 @@ function M.verdict(name, input, ctx, cfg)
   end
   context.recoverable_deletion = FILE_DELETIONS[name] == true and context.recoverable_paths == true
   if options.auto and capability == "exec" then context.local_history = M.local_history_context(routing_facts, ctx) end
-  local votes, last, risky = spec.votes, nil, false
+  local votes, last, risky, unsure = spec.votes, nil, false, nil
+  local can_overturn = second_judge.choose(options, cfg) ~= nil
   for vote = 1, votes do
     local answers, cause = assess(payload, vote - 1, spec)
     if not answers then
@@ -1264,24 +1266,34 @@ function M.verdict(name, input, ctx, cfg)
     local action, why = M.route_decomposed(payload.questions, answers, routing_facts, context)
     if action ~= "ok" then
       if votes > 1 then why = ("%s (ordering %d of %d)"):format(why, vote, votes) end
-      if options.auto and why:sub(1, #MALFORMED) ~= MALFORMED then action = "ask" end
-      return finish(action, why, answers, payload.questions)
+      local malformed = why:sub(1, #MALFORMED) == MALFORMED
+      if options.auto and not malformed then action = "ask" end
+      local certain = vim.tbl_extend("force", context, { least_certain = second_judge.CERTAIN })
+      if not can_overturn or malformed or M.route_decomposed(payload.questions, answers, routing_facts, certain) ~= "ok" then
+        return finish(action, why, answers, payload.questions)
+      end
+      unsure = unsure or { why = why, answers = answers }
     end
     last = answers
     risky = risky or second_judge.needed(answers)
   end
-  local skipped = capability == "read" and "read" or not risky and "low risk scores" or context.contained and "contained edit" or nil
+  local skipped = not unsure and (capability == "read" and "read" or not risky and "low risk scores" or context.contained and "contained edit") or nil
   local judge = not skipped and second_judge.choose(options, cfg)
   if options.auto and not judge then second = { skipped = skipped or "off or same model as the first judge" } end
   if judge then
-    local answers, cause = assess(second_judge.payload(payload, judge.model), 0, judge)
+    local answers, cause = assess(second_judge.payload(payload, judge.model, unsure ~= nil), 0, judge)
     if not answers then
       second = { model = judge.model, error = cause or "no answer" }
+      if unsure then return finish("ask", unsure.why, unsure.answers, payload.questions) end
       return finish("deny", unavailable("second judge (" .. judge.model .. ")", cause)
         .. (cause and "" or "; check its Anthropic or OpenAI login with :StrapsClassifierStatus, or set best_effort.second_judge = false"))
     end
     second = { model = judge.model, choice = answers.harm and answers.harm.choice, confidence = answers.harm and answers.harm.confidence }
     local action, why = second_judge.route(answers)
+    if unsure and not second_judge.clears(answers) then
+      return finish("ask", action == "ask" and why or unsure.why, unsure.answers, payload.questions)
+    end
+    second.overturned = unsure and unsure.why
     if action ~= "ok" then return finish(action, why, last, payload.questions) end
   end
   if registry_code then return finish("ask", registry_code, last, payload.questions, true) end

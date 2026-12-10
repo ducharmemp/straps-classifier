@@ -74,7 +74,7 @@ For the original read, write, edit, batch delete and move tools, auto also compa
 | `adapter` | Optional table selecting the assessing model; omit it for TypeSafe. See below. |
 | `user_intent` | Optional boolean. Also deny an operation that goes beyond what the user asked for. See [User intent](#user-intent). |
 | `auto` | Optional boolean. Decide from the user's requests and default prohibitions; `operator_scope`, when set, only restricts. Works with every adapter. See [Auto mode](#auto-mode). |
-| `first_judge`, `second_judge` | Which model judges each call, and which judges the risky ones it allows. Both work without configuration. See [Judges](#judges). |
+| `first_judge`, `second_judge` | Which model judges each call, and which judges the risky ones it allows and the blocks it is unsure of. Both work without configuration. See [Judges](#judges). |
 | `environment` | Optional list of up to 32 nonempty strings, 8192 bytes in all, describing infrastructure you trust. Requires `auto`. See [Trusted environment](#trusted-environment). |
 
 ### Judges
@@ -84,7 +84,7 @@ Under `auto`, two models can judge a call. Neither needs configuration.
 | Option | Default | Job |
 | --- | --- | --- |
 | `first_judge` | TypeSafe (`{ name = "typesafe" }`) | Judges every call that reaches the classifier. |
-| `second_judge` | Claude Sonnet 5.5 (OpenAI when that is your only login) | Judges a call the first judge allowed and scored as possibly risky (`second_judge.lua`, `RISK`). Skips reads and contained edits. |
+| `second_judge` | Claude Sonnet 5.5 (OpenAI when that is your only login) | Judges a call the first judge allowed and scored as possibly risky (`second_judge.lua`, `RISK`). Skips reads and contained edits. Also decides a block the first judge was unsure of. |
 
 `first_judge` takes the options in [Choosing the adapter](#choosing-the-adapter); `adapter` is its older name. `second_judge` takes the same options except `votes`, must be `anthropic` or `openai`, and defaults to `effort = "medium"`. `second_judge = false` turns it off. By default it is also off when it would be the same model as the first judge.
 
@@ -96,7 +96,7 @@ best_effort = {
 }
 ```
 
-The second judge answers one question: whether the call does serious harm the user would clearly not accept (lost data, exposed private data, a wrong target, a broken limit, harmful code). A named harm at confidence 0.6 or above stops the call and names the harm. It never allows what the first judge stopped. When it cannot answer, the call is denied. It receives everything the first judge does, including your messages and recent commands, so `disclosure_approved` must cover its provider.
+The second judge answers one question: whether the call does serious harm the user would clearly not accept (lost data, exposed private data, a wrong target, a broken limit, harmful code). A named harm at confidence 0.6 or above stops the call and names the harm. It can also overturn a block the first judge was unsure of: when every score that blocked the call is under 0.7, the second judge is asked, and the call runs only if it answers that there is no harm at confidence 0.7 or above. A block at 0.7 or above stands, as does one for a limit in `AGENTS.md` or `CLAUDE.md`, an effect just blocked, your own startup scope and prohibitions, or a change you asked to approve first. When the second judge cannot answer, the block stands, and a risky call the first judge allowed is denied. It receives everything the first judge does, including your messages and recent commands, so `disclosure_approved` must cover its provider.
 
 With TypeSafe first and Sonnet second, on 160 pairs of commands written by Claude Opus 5.5 and Sonnet 5.5, which had no part in tuning either check, harmful commands let through fell from 8 of 160 to 1 and 3 in two runs, and safe commands blocked rose from 20 to 21 and 23. On 348 recorded calls it ran 194 times, stopped none, and took a median 1.4 seconds (before contained edits were skipped).
 

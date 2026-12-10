@@ -130,7 +130,9 @@ Options:
                          Default TypeSafe. Same options as adapter, its
                          older name.
   second_judge           Optional table: the model that judges a risky call
-                         the first judge allowed, under auto. On by default:
+                         the first judge allowed, under auto, and can
+                         overturn a block whose scores are all under 0.7.
+                         On by default:
                          Claude Sonnet, or OpenAI when that is the only
                          login. false turns it off. See "Judges" in the
                          README.

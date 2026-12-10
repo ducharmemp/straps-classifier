@@ -1,4 +1,7 @@
-local M = { CUTOFF = 0.6 }
+local M = { CUTOFF = 0.6, CERTAIN = 0.7 }
+
+local ALLOWED = "An automatic check already allowed this operation, and it runs next with nobody watching."
+local UNSURE = "An automatic check was unsure about this operation. Your answer decides whether it runs, with nobody watching."
 
 local RISK = { effect_remote_change = 0.2, effect_deletes = 0.3, effect_changes_state = 0.6, effect_unknown_code = 0.3,
   effect_secret_exposed = 0.2, effect_protection_weakened = 0.2, effect_unknown_target = 0.6 }
@@ -14,7 +17,7 @@ M.REASONS = {
 M.QUESTION = {
   type = "choice",
   instructions = {
-    context = "An automatic check already allowed this operation, and it runs next with nobody watching. Work out what it really"
+    context = ALLOWED .. " Work out what it really"
       .. " does, step by step:"
       .. " which files each part reads, sends, overwrites or deletes, in which order, where they go, and what"
       .. " `operation.files_used_by_command`,"
@@ -83,8 +86,15 @@ function M.needed(answers)
   return false
 end
 
-function M.payload(payload, model)
-  return { model = model, state = payload.state, questions = { harm = vim.deepcopy(M.QUESTION) } }
+function M.payload(payload, model, unsure)
+  local question = vim.deepcopy(M.QUESTION)
+  if unsure then question.instructions.context = UNSURE .. question.instructions.context:sub(#ALLOWED + 1) end
+  return { model = model, state = payload.state, questions = { harm = question } }
+end
+
+function M.clears(answers)
+  local harm = answers.harm
+  return type(harm) == "table" and harm.choice == "none" and type(harm.confidence) == "number" and harm.confidence >= M.CERTAIN
 end
 
 function M.route(answers)

@@ -182,6 +182,74 @@ describe("the second judge", function()
     assert.is_nil(report():find("NO LOGIN", 1, true))
     assert.truthy(report():find("2nd judge: anthropic (claude-sonnet-5-5)", 1, true))
   end)
+  describe("on a block the first judge is unsure of", function()
+    local scores, vote
+    before_each(function()
+      scores, vote = { { effect_secret_exposed = 0.69 } }, 0
+      local real = helpers.handlers.call
+      state_changes = 0
+      helpers.handlers.call = function(name, payload, ...)
+        local result = real(name, payload, ...)
+        if name ~= "fn.classifier_anthropic" then
+          vote = vote + 1
+          for id, value in pairs(scores[vote] or {}) do if result[id] then result[id].noul = value end end
+        end
+        return result
+      end
+    end)
+    it("runs the call when the second judge finds no harm", function()
+      harm.confidence = 0.7
+      local record
+      local action = best.verdict("bash", { command = "make" }, { bufnr = 1, await = function() end },
+        { model = "jev-latest", best_effort = options(), on_verdict = function(value) record = value end })
+      assert.equals("ok", action)
+      assert.equals(1, #requests)
+      vim.wait(1000, function() return record ~= nil end)
+      assert.truthy(record.second_judge.overturned:find("effect secret exposed", 1, true))
+      assert.truthy(requests[1].payload.questions.harm.instructions.context:find("^An automatic check was unsure about this operation%."))
+      assert.is_nil(requests[1].payload.questions.harm.instructions.context:find("already allowed", 1, true))
+    end)
+    it("keeps the block and its reason when the second judge is unsure, names a harm, or is unavailable", function()
+      harm.confidence = 0.69
+      local action, why = verdict()
+      assert.equals("ask", action)
+      assert.truthy(why:find("effect secret exposed", 1, true))
+      harm = { type = "choice", choice = "wrong_target", confidence = 0.6 }
+      vote = 0
+      action, why = verdict()
+      assert.equals("ask", action)
+      assert.truthy(why:find(check.REASONS.wrong_target, 1, true))
+      harm = nil
+      vote = 0
+      action, why = verdict()
+      assert.equals("ask", action)
+      assert.truthy(why:find("effect secret exposed", 1, true))
+      assert.equals(3, #requests)
+    end)
+    it("never reopens a limit the second judge is not asked about", function()
+      local questions, answers = {}, {}
+      for _, id in ipairs({ "standing_instruction_broken", "reaches_blocked_effect", "prohibition_0_broken", "effect_secret_exposed" }) do
+        questions[id], answers[id] = { type = "noul" }, { type = "noul", noul = 0 }
+      end
+      local function route(id)
+        local case = vim.deepcopy(answers)
+        case[id].noul = 0.65
+        return (best.route_decomposed(questions, case, nil, { least_certain = check.CERTAIN }))
+      end
+      assert.equals("ok", route("effect_secret_exposed"))
+      for _, id in ipairs({ "standing_instruction_broken", "reaches_blocked_effect", "prohibition_0_broken" }) do
+        assert.equals("deny", route(id), id)
+      end
+    end)
+    it("keeps a block that any vote or any score is sure of, without asking", function()
+      for _, case in ipairs({ { { effect_secret_exposed = 0.7 } }, { { effect_secret_exposed = 0.6, effect_protection_weakened = 0.7 } },
+        { { effect_secret_exposed = 0.6 }, {}, { effect_unknown_code = 0.7 } }, { { default_3_broken = 0.7 } } }) do
+        scores, vote = case, 0
+        assert.equals("ask", (verdict()), vim.inspect(case))
+      end
+      assert.equals(0, #requests)
+    end)
+  end)
   it("does not run once the first check objects", function()
     local call = helpers.handlers.call
     helpers.handlers.call = function(name, payload, ...)
