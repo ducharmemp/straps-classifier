@@ -480,8 +480,12 @@ earlier calls on the same files or settings, and project paths that a link
 leads out of the project. A call that is not a read carries up to 40 sentences
 that limit an action from the AGENTS.md and CLAUDE.md files straps loads; a
 call that breaks one is denied unless the user's messages ask for it.
-The last six calls of the session go with it. A call that is not a read also
-carries up to five calls just objected to, and is denied if it reaches the same
+A shell request also carries the last six calls of the session. Under auto,
+a browser call whose target names a tab or node handle carries
+browser_targets when fn.browser_targets (defined by straps-buff) resolves every
+handle: the tab's current url and title and the node's role, name and url,
+read by code from cached Buff state. A call that is not a read also carries up
+to five calls just objected to, and is denied if it reaches the same
 effect another way. A shell request also says whether named files hold keys,
 credentials or personal data (labels, not contents), and a bulk_replace request
 lists the files it edits. Six kinds of command are returned to the agent
