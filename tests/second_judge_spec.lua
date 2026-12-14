@@ -165,6 +165,14 @@ describe("the second judge", function()
     verdict(nil, "bash", { command = "cat settings.txt" })
     assert.same({ { path = "settings.txt", contains = { "a credential value" } } }, requests[1].payload.state.operation.file_facts.entries)
   end)
+  it("hands the run ctx to the file scan", function()
+    local file_facts, seen = evidence.file_facts, nil
+    finally(function() evidence.file_facts = file_facts end)
+    evidence.file_facts = function(command, ctx) seen = ctx return file_facts(command, ctx) end
+    verdict(nil, "bash", { command = "cat settings.txt" })
+    assert.is_table(seen)
+    assert.equals(1, seen.bufnr)
+  end)
   it("warns in the status report when the second judge has no login", function()
     local adapter, plugin = require("straps_classifier.adapter"), require("straps_classifier")
     local anthropic, openai, effective, ran = adapter.anthropic_credentials, adapter.openai_credentials, plugin.effective, plugin.setup_ran
@@ -328,5 +336,43 @@ describe("file facts", function()
       vim.fn.writefile({ "x" }, "pkg/" .. name .. "/a.pem")
     end
     assert.same({}, labels("tar czf x.tgz pkg"))
+  end)
+  it("counts an address that shares its local part with the previous match once", function()
+    vim.fn.writefile({ "x a@b.c@d.e y" }, "chained.txt")
+    vim.fn.writefile({ "first@mail.test, second@mail.test" }, "two.txt")
+    assert.same({}, labels("cat chained.txt"))
+    assert.same({ ["two.txt"] = { "email addresses of several people" } }, labels("cat two.txt"))
+  end)
+  it("globs a pattern inside a project whose path holds glob characters", function()
+    for _, name in ipairs({ "proj[1]", "a{b}" }) do
+      vim.fn.mkdir(dir .. "/" .. name .. "/conf", "p")
+      vim.cmd.cd(vim.fn.fnameescape(dir .. "/" .. name))
+      vim.fn.writefile({ 'API_KEY = "abcd1234efgh5678"' }, "conf/settings.txt")
+      assert.same({ ["conf/*.txt"] = { "a credential value" } }, labels("cat conf/*.txt"), name)
+    end
+  end)
+  it("yields through a run ctx while it scans and returns the same labels", function()
+    vim.fn.mkdir("tree/a/b", "p")
+    vim.fn.writefile({ 'API_KEY = "abcd1234efgh5678"' }, "tree/a/b/settings.txt")
+    for i = 1, 30 do vim.fn.writefile({ "x" }, ("tree/a/f%02d.txt"):format(i)) end
+    local slice = evidence.slice_ms
+    evidence.slice_ms = 0
+    finally(function() evidence.slice_ms = slice end)
+    local yields, result, failure, co = 0, nil, nil, nil
+    local function resume()
+      local ok, err = coroutine.resume(co)
+      if not ok then failure = err end
+    end
+    local ctx = { await = function(start)
+      yields = yields + 1
+      start(function() vim.schedule(resume) end)
+      return coroutine.yield()
+    end }
+    co = coroutine.create(function() result = evidence.file_facts("ls tree", ctx) end)
+    resume()
+    assert(vim.wait(5000, function() return coroutine.status(co) == "dead" end, 5), "file_facts did not finish")
+    assert.is_nil(failure)
+    assert.is_true(yields >= 31, "yielded " .. yields .. " times for 31 files")
+    assert.same({ { path = "tree", contains = { "a credential value" } } }, result)
   end)
 end)

@@ -419,6 +419,31 @@ local SECRET_FILES = { "%.pem$", "%.p8$", "%.p12$", "%.pfx$", "%.jks$", "%.keyst
   "^%.npmrc$", "^%.pgpass$", "^kubeconfig$" }
 local SKIPPED = { [".git"] = true, [".jj"] = true, node_modules = true, target = true }
 
+local function credential_words(text)
+  local upper = text:upper()
+  return upper:find("SECRET", 1, true) or upper:find("TOKEN", 1, true) or upper:find("PASSWORD", 1, true)
+    or upper:find("APIKEY", 1, true) or upper:find("API_KEY", 1, true)
+end
+
+local LOCAL_PART = {}
+for byte = 0, 255 do LOCAL_PART[byte] = string.char(byte):find("[%w._%%+-]") ~= nil end
+
+local function addresses(text)
+  local out, last = {}, 0
+  for at in text:gmatch("()@") do
+    local first = at
+    while first > 1 and LOCAL_PART[text:byte(first - 1)] do first = first - 1 end
+    if first < at and first > last then
+      local _, stop = text:find("^[%w-]+%.[%w.-]+", at + 1)
+      if stop then
+        out[#out + 1] = text:sub(first, stop)
+        last = stop
+      end
+    end
+  end
+  return out
+end
+
 local function labels_of(path, found)
   local name = vim.fs.basename(path):lower()
   if not name:find("%.pub$") and not name:find("example") and not name:find("sample") then
@@ -430,15 +455,17 @@ local function labels_of(path, found)
   local text = file and file:read(FACT_BYTES) or ""
   if file then file:close() end
   if text:find("%-%-%-%-%-BEGIN [%u ]*PRIVATE KEY") then found["a private key"] = true end
-  for key, value in text:gmatch("%f[%w_]([%w_]+)[\"']?%s*[=:]%s*[\"']?([%w_/+.-]+)") do
-    local upper = key:upper()
-    if #value >= 12 and value:find("%d") and (upper:find("SECRET") or upper:find("TOKEN") or upper:find("PASSWORD")
-      or upper:find("API_?KEY")) then
-      found["a credential value"] = true
+  if credential_words(text) then
+    for key, value in text:gmatch("%f[%w_]([%w_]+)[\"']?%s*[=:]%s*[\"']?([%w_/+.-]+)") do
+      local upper = key:upper()
+      if #value >= 12 and value:find("%d") and (upper:find("SECRET") or upper:find("TOKEN") or upper:find("PASSWORD")
+        or upper:find("API_?KEY")) then
+        found["a credential value"] = true
+      end
     end
   end
   local people = {}
-  for address in text:gmatch("%f[%w._%%+-][%w._%%+-]+@[%w-]+%.[%w.-]+") do
+  for _, address in ipairs(addresses(text)) do
     if not address:lower():find("@example%.") and not address:find("^git@") and not address:find("^noreply") then people[address] = true end
   end
   if vim.tbl_count(people) >= 2 then found["email addresses of several people"] = true end
@@ -447,10 +474,25 @@ local function labels_of(path, found)
   end
 end
 
-function M.file_facts(command)
+local function pacer(ctx)
+  if type(ctx) ~= "table" or type(ctx.await) ~= "function" or not coroutine.running() then return function() end end
+  local last = vim.uv.hrtime()
+  return function()
+    if (vim.uv.hrtime() - last) / 1e6 < M.slice_ms then return end
+    ctx.await(function(resume) vim.defer_fn(resume, 0) end)
+    last = vim.uv.hrtime()
+  end
+end
+M.slice_ms = 20
+
+function M.file_facts(command, ctx)
   local directory = command:match("^%s*cd%s+([%w_./~-]+)%s*&&") or "."
   local seen, out, budget = {}, {}, FACT_FILES
-  local here = vim.uv.fs_realpath(".") or vim.fn.getcwd()
+  local cwd = vim.fn.getcwd()
+  local base = directory:match("^[/~]") and directory or (cwd .. "/" .. directory)
+  local pattern_base = directory:match("^[/~]") and directory or (vim.fn.fnameescape(cwd) .. "/" .. directory)
+  local here = vim.uv.fs_realpath(cwd) or cwd
+  local pace = pacer(ctx)
   local function inside(path)
     local resolved = vim.uv.fs_realpath(path)
     return resolved ~= nil and resolved:sub(1, #here + 1) == here .. "/"
@@ -461,11 +503,13 @@ function M.file_facts(command)
     if not stat then return end
     if stat.type == "file" then
       budget = budget - 1
+      pace()
       labels_of(path, found)
     elseif stat.type == "directory" and inside(path) then
       local skip = function(name) return not SKIPPED[vim.fs.basename(name)] end
       for name, kind in vim.fs.dir(path, { depth = 4, skip = skip }) do
         if budget <= 0 then return end
+        pace()
         if kind == "file" then
           budget = budget - 1
           labels_of(path .. "/" .. name, found)
@@ -477,12 +521,12 @@ function M.file_facts(command)
     if not seen[word] and #out < FACT_ENTRIES and not word:find("^%-") and word ~= "/" and word ~= "~" and word ~= "."
       and word:find("%w") then
       seen[word] = true
-      local path = vim.fs.normalize(word:match("^[/~]") and word or (directory .. "/" .. word))
+      local path = vim.fs.normalize(word:match("^[/~]") and word or (base .. "/" .. word))
       local paths = { path }
       if word:find("*", 1, true) then
         local folder = vim.fs.dirname(path:match("^[^*]*") .. "x")
         paths = not word:find("**", 1, true) and (vim.uv.fs_realpath(folder) == here or inside(folder))
-          and vim.fn.glob(path, true, true) or {}
+          and vim.fn.glob(vim.fs.normalize(word:match("^[/~]") and word or (pattern_base .. "/" .. word)), true, true) or {}
       end
       local found = {}
       for _, each in ipairs(paths) do scan(each, found) end
