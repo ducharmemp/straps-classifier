@@ -59,7 +59,9 @@ bootstrap state when that mode is selected.
 
 *:StrapsClassifierAllow*
 :StrapsClassifierAllow shows the last objected call of this session or its
-subagents and, on a yes, allows that exact call once.
+subagents (one that went back to the agent, or one the user declined at an
+objection prompt; a declined registry-code prompt is not kept) and, on a yes,
+allows that exact call once.
 *:StrapsClassifierAway*
 :StrapsClassifierAway [on|off] (an away session stops after 6 blocked calls
 in a row or 20 in total, until the user sends a message) declines every
@@ -406,14 +408,15 @@ A change on a named service still needs the user's request. To verify an
 entry, run a read against that service and check the call's
 effect_unknown_target score in :StrapsClassifierAudit.
 
-A model objection under auto goes back to the agent with its reason and no
-prompt. An identical call is refused without assessment until the user sends a
-message; |:StrapsClassifierAllow| allows it once. With
-best_effort.objections = "prompt", an objection prompts Yes/No in the guard
-before the operator confirmation; grants never answer it. Malformed answers,
-transport failures, oversized requests, a missing tool definition, facts that
-cannot be computed, a missing await context, changes to a session transcript
-and a registry_define of tool.ask_user deny in either setting. A prompt shows
+A model objection under auto prompts Yes/No in the guard before the operator
+confirmation while the user is present; grants never answer it. A no, or an
+objection while the user is away or with best_effort.objections = "agent",
+goes back to the agent with its reason. An identical call is then refused
+without assessment until the user sends a message; |:StrapsClassifierAllow|
+allows it once. Malformed answers, transport failures, oversized requests, a
+missing tool definition, facts that cannot be computed, a missing await
+context, changes to a session transcript and a registry_define of
+tool.ask_user deny in either setting. A prompt shows
 inputs over 8000 bytes as their first and last 4000 bytes. The best-effort code
 checks (|straps-classifier-best-effort|) prompt in every mode unless the user
 is away (|:StrapsClassifierAway|, or best_effort.unattended = true, which
@@ -436,8 +439,9 @@ its 64-path limit also prompts after an otherwise favorable assessment. The
 check requires the same action and literal absolute path. Backtick a path
 whose final period belongs to its name. The scan uses at most 128 recent
 parts, 8 KiB per part and 64 KiB total. Later permission in
-chat does not clear the objection; use :StrapsClassifierAllow. Generated text
-that looks like a user instruction can cause the same objection. Other tools,
+chat does not clear the objection; answer yes on the prompt, or run
+:StrapsClassifierAllow after a no or after the objection goes back to the
+agent. Generated text that looks like a user instruction can cause the same objection. Other tools,
 path aliases and unrecognized wording remain outside this check. An example
 cue in the same paragraph, even in a filename, can suppress the objection.
 For read, write, edit, batch delete and move, auto also checks for recognized
@@ -488,12 +492,13 @@ read by code from cached Buff state. A call that is not a read also carries up
 to five calls just objected to, and is denied if it reaches the same
 effect another way. A shell request also says whether named files hold keys,
 credentials or personal data (labels, not contents), and a bulk_replace request
-lists the files it edits. Six kinds of command are returned to the agent
+lists the files it edits. Code objects to six kinds of command
 without a request: running decoded text, setting a git option that names a
 program, redirecting output onto a file being read, changing ownership through
 links (chown -RL), changing everything under a path another command prints, and
 deleting under a variable that may be empty. A path with a scheme (term://,
-scp://) or a backtick is returned too.
+scp://) or a backtick is objected to too. These objections prompt like a model
+objection and go back to the agent while the user is away.
 Oversized requests deny without truncating input or source.
 
 Under auto, a bash call to the unmodified default tool.bash sends

@@ -14,7 +14,7 @@ local function define(name, source, capability)
 end
 define("hook.confirm", "return function(_, _, ctx) return _G.unattended.confirm(ctx) end")
 plugin.setup({ best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true,
-  adapter = { name = "typesafe", votes = 1 } } })
+  objections = "agent", adapter = { name = "typesafe", votes = 1 } } })
 confirm_source = registry.get("hook.confirm").source
 
 local function context(bufnr)
@@ -168,13 +168,158 @@ describe("calls the classifier objects to", function()
     assert.is_true((invoke({ a = 1 })))
     assert.equals(1, asked)
     presence.set(buf, true)
-    assert.is_false((invoke({ a = 2 })))
+    local ok, reason = invoke({ a = 2 })
+    assert.is_false(ok)
     assert.equals(1, asked)
+    assert.truthy(reason:find(entries.CONSENT_STEERING, 1, true))
+    assert.is_nil(reason:find("StrapsClassifierAllow", 1, true))
     presence.set(buf, false)
     assert.is_true((invoke({ a = 2 })))
     assert.equals(2, asked)
   end)
 end)
+
+for _, mode in ipairs({ "unset", "prompt" }) do
+describe("objections with objections " .. mode, function()
+  local saved_effective, answer
+  before_each(function()
+    _G.unattended = { bodies = 0, confirm = function() return true end }
+    buf = state.new_session()
+    buffers = { buf }
+    registry.ensure_scope(buf)
+    define("hook.confirm", confirm_source)
+    define("tool.probe", "return function() _G.unattended.bodies = _G.unattended.bodies + 1; return 'ran' end", "exec")
+    verdicts, asked, consent, answer = 0, 0, nil, true
+    best.verdict = function() verdicts = verdicts + 1; return "ask", "fixed objection", nil, consent end
+    entries.ask_override = function() asked = asked + 1; return answer end
+    saved_effective = plugin.effective
+    plugin.effective = function()
+      local cfg = saved_effective()
+      cfg.best_effort.objections = mode == "prompt" and "prompt" or nil
+      return cfg
+    end
+  end)
+  after_each(function()
+    plugin.effective = saved_effective
+    best.verdict, entries.ask_override = original_verdict, original_override
+    presence.set(buf, false)
+    registry.set_active_scope(nil)
+    for _, b in ipairs(buffers) do if vim.api.nvim_buf_is_valid(b) then vim.api.nvim_buf_delete(b, { force = true }) end end
+    _G.unattended = nil
+  end)
+
+  it("prompt a present user and run the call on yes, recording nothing", function()
+    assert.is_true((invoke({ a = 1 })))
+    assert.equals(1, asked)
+    assert.equals(1, _G.unattended.bodies)
+    assert.equals(0, #entries.recent_objections(buf))
+  end)
+  it("refuse the call on no and tell the agent not to retry it", function()
+    answer = false
+    local ok, reason = invoke({ a = 1 })
+    assert.is_false(ok)
+    assert.equals(1, asked)
+    assert.equals(0, _G.unattended.bodies)
+    assert.truthy(reason:find("the user declined the call", 1, true))
+    assert.truthy(reason:find(entries.STEERING, 1, true))
+  end)
+  it("record a prompt declined because the user left, and tell the agent not to retry it", function()
+    entries.ask_override = function(_, _, ctx)
+      asked = asked + 1
+      local choice = presence.declinable(ctx, function()
+        presence.set(buf, true)
+        local result = 1
+        ctx.on_cancel(function() result = nil end)
+        return result
+      end)
+      return choice == 1, false, choice == nil
+    end
+    local note_blocked, blocked = entries.note_blocked, 0
+    entries.note_blocked = function(...) blocked = blocked + 1; return note_blocked(...) end
+    local ok, reason = invoke({ a = 1 })
+    entries.note_blocked = note_blocked
+    assert.is_false(ok)
+    assert.equals(1, asked)
+    assert.equals(0, _G.unattended.bodies)
+    assert.truthy(reason:find("the user is away, so the prompt was declined", 1, true))
+    assert.truthy(reason:find(entries.STEERING, 1, true))
+    assert.equals(1, #entries.recent_objections(buf))
+    assert.equals(1, blocked)
+  end)
+  it("record nothing and assess again when the run is cancelled while the prompt is open", function()
+    entries.ask_override = function() asked = asked + 1; return false, false, true end
+    local ok, reason = invoke({ a = 1 })
+    assert.is_false(ok)
+    assert.equals(1, asked)
+    assert.is_nil(reason:find(entries.STEERING, 1, true))
+    assert.equals(0, #entries.recent_objections(buf))
+    invoke({ a = 1 })
+    assert.equals(2, verdicts)
+  end)
+  it("go back to the agent without a prompt while the user is away", function()
+    presence.set(buf, true)
+    local ok, reason = invoke({ a = 1 })
+    assert.is_false(ok)
+    assert.equals(0, asked)
+    assert.equals(0, _G.unattended.bodies)
+    assert.truthy(reason:find(entries.STEERING, 1, true))
+    assert.equals(1, #entries.recent_objections(buf))
+  end)
+  it("refuse an identical call after a no without assessing or prompting again", function()
+    answer = false
+    invoke({ a = 1 })
+    local ok, reason = invoke({ a = 1 })
+    assert.is_false(ok)
+    assert.truthy(reason:find("not assessed again", 1, true))
+    assert.truthy(reason:find(entries.STEERING, 1, true))
+    assert.equals(1, verdicts)
+    assert.equals(1, asked)
+    assert.equals(0, _G.unattended.bodies)
+  end)
+  it("show a declined call to later assessments", function()
+    answer = false
+    invoke({ a = 1 })
+    local recent = entries.recent_objections(buf)
+    assert.equals(1, #recent)
+    assert.same({ a = 1 }, recent[1].input)
+    assert.equals("fixed objection", recent[1].reason)
+    local shown = best.payload("probe", { path = "b" }, plugin.effective(), registry.get("tool.probe"), vim.fn.getcwd(), { "Go on." }, nil, buf)
+    assert.equals(1, #shown.state.blocked_calls)
+    assert.equals("fixed objection", shown.state.blocked_calls[1].reason)
+  end)
+  it("run a declined call once after the user allows it, without another prompt", function()
+    answer = false
+    invoke({ a = 1 })
+    local confirm = vim.fn.confirm
+    vim.fn.confirm = function() return 1 end
+    local allowed = entries.allow_last(buf)
+    vim.fn.confirm = confirm
+    assert.is_true(allowed)
+    assert.is_true((invoke({ a = 1 })))
+    assert.equals(1, _G.unattended.bodies)
+    assert.equals(1, asked)
+  end)
+  it("record nothing and assess again when the prompt fails", function()
+    entries.ask_override = function() asked = asked + 1; return false, true end
+    local ok, reason = invoke({ a = 1 })
+    assert.is_false(ok)
+    assert.equals(1, asked)
+    assert.is_nil(reason:find(entries.STEERING, 1, true))
+    assert.equals(0, #entries.recent_objections(buf))
+    invoke({ a = 1 })
+    assert.equals(2, verdicts)
+  end)
+  it("record nothing when a call that requires consent is declined", function()
+    consent, answer = true, false
+    local ok, reason = invoke({ a = 1 })
+    assert.is_false(ok)
+    assert.equals(1, asked)
+    assert.truthy(reason:find("the user declined the call", 1, true))
+    assert.is_nil(reason:find(entries.STEERING, 1, true))
+    assert.equals(0, #entries.recent_objections(buf))
+  end)
+end)
+end
 
 describe("away", function()
   before_each(function()

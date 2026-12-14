@@ -502,7 +502,7 @@ function M.ask_override(name, input, ctx, reason)
   local ok, choice = pcall(require("straps_classifier.presence").declinable, ctx, function()
     return require("straps.dock").confirm(ctx, present, spec)
   end)
-  return ok and choice == 1, not ok
+  return ok and choice == 1, not ok, ok and choice == nil
 end
 
 local objections, allowances, order = {}, {}, 0
@@ -630,8 +630,10 @@ function M.note_blocked(bufnr)
   end)
 end
 
-M.STEERING = "The call did not run. Do not retry it, reword it or reach the same effect another way. Continue the rest of the task."
-  .. " If the task cannot finish without this call, name the exact call in your reply; the user can allow it with :StrapsClassifierAllow."
+local NOT_RUN = "The call did not run. Do not retry it, reword it or reach the same effect another way. Continue the rest of the task."
+M.STEERING = NOT_RUN .. " If the task cannot finish without this call, name the exact call in your reply; the user can allow it with :StrapsClassifierAllow."
+M.CONSENT_STEERING = NOT_RUN .. " If the task cannot finish without this call, name the exact call in your reply; it needs the user's yes on a prompt"
+  .. " after the user returns and sends a message."
 M.AWAY_QUESTION = "the user is away and cannot answer. Decide what the user's messages already settle, continue the work that does not"
   .. " depend on the answer, and put the question in your final reply"
 
@@ -708,22 +710,28 @@ return function(op, name, input, ctx, info)
   end
 
   if action == "ask" then
-    local approved, failed
+    local approved, failed, cancelled
     if allowance then
       approved = true
-    elseif presence.away(bufnr) or (best_effort and cfg.best_effort.auto and cfg.best_effort.objections ~= "prompt" and not consent) then
+    elseif presence.away(bufnr) or (best_effort and cfg.best_effort.auto and cfg.best_effort.objections == "agent" and not consent) then
       if not consent then entries.note_objection(bufnr or 0, name, input, reason) end
       pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, "returned to agent")
       if best_effort then entries.note_blocked(bufnr) end
-      return false, "classifier: " .. tostring(reason) .. ". " .. entries.STEERING
+      return false, "classifier: " .. tostring(reason) .. ". " .. (consent and entries.CONSENT_STEERING or entries.STEERING)
     else
-      approved, failed = entries.ask_override(name, input, ctx, reason)
+      approved, failed, cancelled = entries.ask_override(name, input, ctx, reason)
     end
     local decision = approved and "approved" or (failed and "prompt failed" or "declined")
     pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, decision)
     if not approved then
-      local who = presence.take_declined(ctx) and "; the user is away, so the prompt was declined" or "; the user declined the call"
-      return false, "classifier: " .. tostring(reason) .. who
+      local away_declined = presence.take_declined(ctx)
+      local who = away_declined and "; the user is away, so the prompt was declined" or "; the user declined the call"
+      if failed or (cancelled and not away_declined) or consent or not best_effort then
+        return false, "classifier: " .. tostring(reason) .. who
+      end
+      entries.note_objection(bufnr or 0, name, input, reason)
+      entries.note_blocked(bufnr)
+      return false, "classifier: " .. tostring(reason) .. who .. ". " .. entries.STEERING
     end
     action, reason = "ok", "the user approved the call over a classifier objection"
   end
