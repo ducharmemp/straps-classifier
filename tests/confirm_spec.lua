@@ -78,7 +78,7 @@ it("an operator rejection stays a user denial", function()
 end)
 
 it("gate_tool reports a classifier veto as blocked by hook.confirm", function()
-  registry.define({ name = "tool.ping", kind = "tool", doc = "test",
+  registry.define({ name = "tool.ping", kind = "tool", doc = "test", capability = "lua",
     source = "return function() return 'pong' end" }, { scope = "global" })
   _G.OP.allow = true
   entries.put_verdict(1, "ping", {}, "deny", "data_loss=0.94 (>= 0.85)")

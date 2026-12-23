@@ -17,7 +17,7 @@ local function session(parent)
   return next_buffer
 end
 local function session_tool(name, bufnr)
-  registry.define({ name = name, kind = "tool", source = "return function() return 'ok' end" }, { scope = bufnr })
+  registry.define_agent({ name = name, kind = "tool", source = "return function() return 'ok' end" }, { scope = bufnr })
 end
 local function in_scope(bufnr, fn)
   local previous = registry.set_active_scope(bufnr)

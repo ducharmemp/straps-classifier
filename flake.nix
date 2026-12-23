@@ -88,7 +88,7 @@
                   Note that with this plugin enabled and no credential reachable
                   for the selected adapter (a TypeSafe API key by default),
                   calls that require assessment are denied. Stock delegation
-                  tools skip this assessment in noncontextual modes.
+                  tools skip this assessment.
                 '';
               };
             };

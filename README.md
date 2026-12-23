@@ -9,7 +9,7 @@ agent calls bash { command = "rm -rf ~/archive" }
 blocked by hook.guard.classifier: classifier: unrecoverable_loss=0.97 (>= 0.85)
 ```
 
-The classifier is a second check that runs before your approval. It can block a call; it can never approve one. In strict mode, the standalone default, Straps refuses a blocked call before it asks you; in auto mode, which straps-suite turns on, Straps asks you instead (`:help straps-classifier-intro` says where permission comes from). [Modes](#modes) describes all four modes.
+The classifier is a second check that runs before your approval. It can block a call; it can never approve one. In strict mode, the standalone default, Straps refuses a blocked call before it asks you; in auto mode, which straps-suite turns on, Straps asks you instead (`:help straps-classifier-intro` says where permission comes from). [Modes](#modes) describes all three modes.
 
 **The classifier sends each assessed tool call to a third-party model before you approve it, including calls you then reject.** Usage charges may apply; see TypeSafe's, Anthropic's or OpenAI's pricing. [What each mode sends](#what-each-mode-sends) lists the data.
 
@@ -97,7 +97,6 @@ A judge is the service that rates a call: TypeSafe (a third-party rating service
 | strict | Eleven fixed yes/no hazard questions, one question that flags a script run from outside the project root, and a 0-3 damage rating, all answered by TypeSafe's model | On in a standalone install |
 | best-effort | A startup scope (the actions you permit, and the prohibitions you set, written in `setup()`), with TypeSafe, Anthropic or OpenAI as the judge | Off |
 | auto (best-effort with `auto = true`) | Your messages in the session and four default prohibitions; asks you when it objects | Off in a standalone install; on in straps-suite |
-| contextual | Experimental task authorization through Straps core | Off |
 
 In auto mode, a second judge (Anthropic by default; OpenAI when that is your only login, at `chatgpt.com` with a Codex login) rechecks two kinds of call. The first is a possibly risky call the first judge allowed, other than reads, and file writes and edits (`write_file`, `edit_file`, `patch_file`) inside the project or a temporary directory. The second is a call the first judge blocked with low confidence. Without that login, the classifier denies the possibly risky calls it would recheck, unless you set `second_judge = false`. `:help straps-classifier-terms` gives the cutoffs.
 
@@ -113,7 +112,6 @@ This README makes no recommendation to enable auto mode. straps-suite enables au
 | best-effort | TypeSafe (default), Anthropic or OpenAI | Tool name, input and definition source; working directory; your startup scope and prohibitions; facts the classifier computes from the call, such as the program and arguments it starts; for `ask_user`, the last 2000 bytes of your latest message |
 | best-effort with `user_intent = true` | the same | Adds a window of your session messages, your `ask_user` answers, and the agent message your latest message replies to |
 | auto | the same, and the second judge (Anthropic by default; OpenAI when that is your only login, at `chatgpt.com` with a Codex login) for the calls it rechecks | Adds the message window; your `environment` and `operator_scope` entries; sentences that limit an action (a sentence with a word such as "never", "only" or "must" and an action such as push, delete, deploy or run) from `AGENTS.md` and `CLAUDE.md` in your home directory, in `stdpath('config')/straps`, and in the working directory and each parent, and from every file in Straps' `instructions_files`; recent, related and objected calls; files the agent wrote; link targets and `bulk_replace` file paths; labels for files that hold keys, credentials or personal data; the browser tab's URL and title and the page element's role, name and URL |
-| contextual | OpenAI | Adopted task text, steering and answers, and instruction sources |
 
 `:help straps-classifier-disclosure` lists every field and its size limit.
 
@@ -128,17 +126,6 @@ require('straps_classifier').setup({
 ```
 
 Pick the judges with `best_effort.first_judge` and `best_effort.second_judge`, for example `first_judge = { name = "anthropic" }`. In strict mode, `deny_threshold` (default 0.85) sets the score at which a hazard question blocks a call. `:help straps-classifier-options` lists every option.
-
-Contextual mode is experimental and off by default; `:help straps-classifier-contextual` gives its full shape. Its `route` table names the provider and model; `selected_model` stands for the OpenAI model name you choose:
-
-```lua
-contextual = {
-  enabled = true,
-  route = {
-    provider_config = { provider = "openai", openai_model = selected_model },
-  },
-}
-```
 
 ## Limits
 

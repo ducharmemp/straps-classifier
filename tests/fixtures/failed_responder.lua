@@ -1,0 +1,10 @@
+local helpers = require("tests.helpers")
+helpers.setup()
+
+it("leaves a failed responder for the runner", function()
+  vim.fn.writefile({ helpers.curl.dir }, "/tmp/failed-worker.tmp")
+  assert(vim.uv.fs_rename("/tmp/failed-worker.tmp", "/tmp/failed-worker"))
+  assert(vim.wait(3000, function() return vim.fn.filereadable("/tmp/sibling-worker") == 1 end), "no concurrent sibling")
+  helpers.curl.respond("return function() error('runner probe') end")
+  assert.equals(99, vim.system({ "curl", "https://example.com" }):wait().code)
+end)

@@ -2,6 +2,14 @@ require("tests.helpers").setup()
 require("straps_classifier").setup({ best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true } })
 local registry, run = require("straps.registry"), require("tests.fuzz.run")
 
+registry.define({ name = "fn.capability", kind = "fn", source = [[
+local base = require("straps.registry").bind("fn.capability")
+return function(name, ...)
+  if name == nil then return vim.list_extend(base(), { "browser" }) end
+  return base(name, ...)
+end
+]] }, { scope = "global" })
+
 local SOURCE = "return function(input, ctx) return input end"
 registry.define({ name = "tool.page_eval", kind = "tool", capability = "browser", source = SOURCE }, { scope = "global" })
 registry.define({ name = "tool.page_exec", kind = "tool", capability = "exec", source = SOURCE }, { scope = "global" })

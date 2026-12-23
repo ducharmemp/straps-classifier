@@ -1,7 +1,6 @@
 local M = {}
 
 M.config = {
-  contextual = false,
   best_effort = false,
   model = "jev-latest",
   endpoint = "https://api.typesafe.ai/v1/systemone",
@@ -56,6 +55,9 @@ local DEFAULT_AUDIT_LIMIT = M.config.audit_limit
 function M.setup(opts)
   assert(opts == nil or type(opts) == "table", "straps_classifier: setup options must be a table")
   opts = vim.deepcopy(opts or {})
+  assert(opts.contextual == nil or opts.contextual == false,
+    "straps_classifier: contextual mode was removed; delete the contextual option, and strict mode applies unless best_effort is set (:help straps-classifier-modes)")
+  opts.contextual = nil
   local best_effort = opts.best_effort
   if best_effort == nil and snapshot then best_effort = snapshot.best_effort end
   assert(best_effort == nil or best_effort == false or type(best_effort) == "table",
@@ -77,26 +79,7 @@ function M.setup(opts)
       return M
     end
   end
-  assert(not best_enabled or opts.contextual == nil or opts.contextual == false,
-    "straps_classifier: best_effort and contextual are mutually exclusive")
-  local contextual = opts.contextual
-  if contextual == nil and snapshot and type(snapshot.contextual) == "table" then contextual = snapshot.contextual; opts.contextual = vim.deepcopy(contextual) end
-  assert(contextual == nil or contextual == false or type(contextual) == "table", "straps_classifier: contextual must be false or an options table")
-  if type(contextual) == "table" then
-    assert(contextual.enabled == true, "straps_classifier: contextual requires enabled=true")
-    local allowed = { enabled = true, disclosure = true, route = true, limits = true, defect_threshold = true, thresholds = true }
-    for key in pairs(contextual) do assert(allowed[key], "straps_classifier: unknown contextual option " .. tostring(key)) end
-    require("straps_classifier.bootstrap").validate(contextual)
-  end
-  local enabled = type(contextual) == "table"
-  if M.setup_ran then
-    assert(enabled == (type(snapshot.contextual) == "table"), "straps_classifier: contextual mode switching requires restart")
-    if enabled then
-      assert(vim.deep_equal(contextual, snapshot.contextual), "straps_classifier: contextual reconfiguration requires restart")
-      return M
-    end
-  end
-  local optional = { cutoffs = "table", ask_cutoffs = "table", ask_deny_threshold = "number", on_verdict = "function", contextual = enabled and "table" or "boolean" }
+  local optional = { cutoffs = "table", ask_cutoffs = "table", ask_deny_threshold = "number", on_verdict = "function" }
   optional.best_effort = best_enabled and "table" or "boolean"
   for key, value in pairs(opts) do
     local expected = optional[key] or (M.config[key] ~= nil and type(M.config[key]))
@@ -146,7 +129,6 @@ function M.setup(opts)
   end
   local registry = require("straps.registry")
   if best_enabled then
-    assert(not enabled and M.config.contextual == false, "straps_classifier: best_effort and contextual are mutually exclusive")
     assert(registry.trusted_setup_allowed(), "straps_classifier: best_effort setup must precede sessions and guard freeze")
     assert(best_effort.unattended ~= true or require("straps.permission_review").mode() == "deferred",
       "straps_classifier: unattended needs permission_review = \"deferred\"; a modal prompt cannot be declined")
@@ -159,17 +141,6 @@ function M.setup(opts)
         end
       end
     end
-  end
-  if enabled then
-    assert(registry.trusted_setup_allowed(), "straps_classifier: contextual setup must precede sessions and guard freeze")
-    M.config = vim.tbl_deep_extend("force", M.config, opts)
-    snapshot = vim.deepcopy(M.config)
-    M.setup_ran = true
-    local ok, result = pcall(require("straps_classifier.bootstrap").setup, snapshot.contextual)
-    M.installed, M.install_error = ok, not ok and tostring(result) or nil
-    if not ok then error(result) end
-    M.contextual_status = result
-    return M
   end
   local base = vim.deepcopy(snapshot or M.config)
   base.best_effort = best_effort or false
@@ -209,10 +180,6 @@ end
 --- Whether the classifier is actually in front of tool calls right now, for a
 --- statusline or a quick :lua check.
 function M.status()
-  if type(M.effective().contextual) == "table" then
-    return { setup_ran = M.setup_ran == true, installed = M.installed, install_error = M.install_error,
-      contextual = require("straps_classifier.bootstrap").status() }
-  end
   local cfg = M.effective()
   local adapter = type(cfg.best_effort) == "table" and require("straps_classifier.adapter").resolve(cfg.best_effort, cfg) or nil
   local key_ok, key_err
@@ -254,15 +221,6 @@ function M.status_report()
   if s.install_error then
     lines[#lines + 1] = "error:     " .. s.install_error .. "; tool calls are NOT classified"
     level = vim.log.levels.ERROR
-  end
-  if s.contextual then
-    lines[#lines + 1] = "contextual: opt-in; legacy classifier chain bypassed"
-    for _, dependency in ipairs(s.contextual.missing or {}) do
-      lines[#lines + 1] = "unavailable dependency: " .. dependency
-      level = vim.log.levels.WARN
-    end
-    if s.contextual.unavailable then lines[#lines + 1] = "unassessed: " .. s.contextual.unavailable end
-    return lines, level, s
   end
   lines[#lines + 1] = "adapter:   " .. tostring(s.adapter) .. " (" .. tostring(s.model) .. ")"
   if s.api_key then

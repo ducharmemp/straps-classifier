@@ -65,7 +65,7 @@ local function check(name, input, authorized, request, expected, mode)
   if mode == "shadow" then
     local full = "tool." .. name
     local default = assert(registry.get(full))
-    registry.define({ name = full, kind = "tool", source = default.source }, { scope = buf })
+    registry.define_agent({ name = full, kind = "tool", source = default.source }, { scope = buf })
     local resolved = assert(registry.get(full))
     assert.are.equal(false, observed("identity", assert(resolved.identity) == assert(default.identity), true),
       "CANCELLATION_COUNTERFACTUAL=identity")

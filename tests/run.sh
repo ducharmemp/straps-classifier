@@ -14,6 +14,32 @@ done
 
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
+if [[ ${1:-} == --jobs ]]; then
+  jobs=${2:-}
+  [[ $jobs =~ ^[1-9][0-9]?$ ]] || exit 2
+  shift 2
+  flags=()
+  if [[ ${1:-} == --inventory ]]; then flags=(--inventory); shift; fi
+  (($#)) || exit 2
+  failed=0
+  declare -A active=()
+  collect() {
+    local pid
+    wait -n -p pid "${!active[@]}" || failed=1
+    cat "$root/${active[$pid]}"
+    unset 'active[$pid]'
+  }
+  index=0
+  for spec in "$@"; do
+    [[ $spec == tests/* && -f $spec ]] || exit 2
+    if ((${#active[@]} == jobs)); then collect; fi
+    index=$((index + 1))
+    bash "$here/tests/run.sh" "${flags[@]}" "$spec" > "$root/$index" 2>&1 &
+    active[$!]=$index
+  done
+  while ((${#active[@]})); do collect; done
+  exit "$failed"
+fi
 mkdir -p "$root/home" "$root/config" "$root/data" "$root/state" "$root/cache" "$root/bin" "$root/curl/requests"
 printf 'test sandbox CA\n' > "$root/ca.pem"
 
@@ -65,6 +91,8 @@ unset TYPESAFE_API_KEY ANTHROPIC_API_KEY OPENAI_API_KEY LLAMACPP_API_KEY LLAMA_A
   DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR SSH_AUTH_SOCK
 cd "$here"
 
+inventory=false
+if [[ ${1:-} == --inventory ]]; then inventory=true; shift; fi
 if [ "$#" -gt 0 ]; then specs=("$@"); else specs=(tests/*_spec.lua); fi
 failed=()
 for spec in "${specs[@]}"; do
@@ -73,6 +101,10 @@ for spec in "${specs[@]}"; do
   mkdir -p "$root/curl/requests"
   reason=
   summary=
+  if $inventory; then
+    timeout "${CLASSIFIER_TEST_TIMEOUT:-600}" busted --list "$spec" </dev/null || failed+=("$spec")
+    continue
+  fi
   if ! timeout "${CLASSIFIER_TEST_TIMEOUT:-600}" busted "$spec" < /dev/null 2>&1 | tee "$root/output"; then
     reason="busted failed"
   elif ! summary=$(grep -E "^[0-9]+ success(es)? / [0-9]+ failures? / [0-9]+ errors? / [0-9]+ pending" "$root/output" | tail -n 1) || [ -z "$summary" ]; then

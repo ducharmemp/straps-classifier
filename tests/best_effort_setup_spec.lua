@@ -61,11 +61,33 @@ it("validates explicit risk disclosure scope and exact option types before insta
     expect(registry.get("hook.guard.classifier"), nil)
   end
 end)
-it("rejects coexistence before installing either mode", function()
+it("names the removed contextual mode, alone or with best_effort, before installing", function()
+  for _, case in ipairs({ { {}, { enabled = true } }, { options(), { enabled = true } }, { {}, true } }) do
+    local opts = case[1]
+    opts.contextual = case[2]
+    local ok, err = pcall(plugin.setup, opts)
+    expect(ok, false)
+    expect(tostring(err):find("contextual mode was removed", 1, true) ~= nil, true)
+    expect(plugin.setup_ran, nil)
+    expect(registry.get("hook.guard.classifier"), nil)
+  end
+end)
+it("names the removed contextual mode on a second setup call", function()
+  plugin.setup(options())
   local opts = options()
   opts.contextual = { enabled = true }
-  expect(pcall(plugin.setup, opts), false)
-  expect(registry.get("hook.guard.classifier"), nil)
+  local ok, err = pcall(plugin.setup, opts)
+  expect(ok, false)
+  expect(tostring(err):find("contextual mode was removed", 1, true) ~= nil, true)
+end)
+it("accepts contextual = false and does not keep it", function()
+  plugin.setup({ contextual = false })
+  expect(plugin.installed, true)
+  expect(plugin.effective().contextual, nil)
+end)
+it("identifies the stock eval_lua after best-effort setup", function()
+  plugin.setup(options())
+  expect(plugin.is_original_eval_lua(registry.get("tool.eval_lua")), true)
 end)
 it("requires trusted startup before scopes or guard freezing", function()
   registry.ensure_scope(12345)

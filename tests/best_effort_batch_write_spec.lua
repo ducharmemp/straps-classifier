@@ -69,7 +69,7 @@ local function check(name, input, request, expected, mode)
   local definition = assert(registry.get(full))
   local original_identity = assert(definition.identity)
   if mode == "shadow" then
-    registry.define({ name = full, kind = "tool", source = definition.source }, { scope = buf })
+    registry.define_agent({ name = full, kind = "tool", source = definition.source }, { scope = buf })
   elseif mode == "nonauto" then
     opts.best_effort.auto = false
   elseif mode == "unavailable" then

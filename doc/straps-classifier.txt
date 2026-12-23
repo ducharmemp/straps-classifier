@@ -28,7 +28,6 @@ CONTENTS                                          *straps-classifier-contents*
  18. Configuration ......................... |straps-classifier-options|
  19. Cost and latency ...................... |straps-classifier-cost|
  20. Limits ................................ |straps-classifier-limits|
- 21. Contextual mode ....................... |straps-classifier-contextual|
 
 ==============================================================================
 1. INTRODUCTION                                      *straps-classifier-intro*
@@ -45,9 +44,9 @@ and then applies the classifier's verdict. |:StrapsClassifierAudit| lists
 verdicts; recording them grants no permission and does not change which calls
 Straps lets run.
 
-The classifier runs in one of four modes (|straps-classifier-modes|). Strict
+The classifier runs in one of three modes (|straps-classifier-modes|). Strict
 mode is the standalone default. straps-suite turns on the classifier's auto
-mode. Contextual mode is experimental and off.
+mode.
 
 ==============================================================================
 2. TERMS                                             *straps-classifier-terms*
@@ -90,8 +89,6 @@ mode. Contextual mode is experimental and off.
 - contained edit: a write or edit whose every path is inside the working
   project or a temporary directory. |straps-classifier-contained|
 - withheld: denied or asked about.
-- release gates: the conditions contextual mode must meet before it can be
-  recommended. |straps-classifier-contextual|
 
 ==============================================================================
 3. REQUIREMENTS                               *straps-classifier-requirements*
@@ -128,8 +125,8 @@ Straps freezes its guard chain at that moment. It must also come after
 `require("straps").setup()`, whose `hook.confirm` this extension replaces.
 Both hold for anything that runs at startup, in order, after Straps. In
 strict mode, late setup reports an error at ERROR level and leaves tool calls
-unclassified; `:StrapsClassifierStatus` keeps reporting it. In best-effort,
-auto and contextual mode, late `setup()` raises an error (`... setup must
+unclassified; `:StrapsClassifierStatus` keeps reporting it. In best-effort
+and auto mode, late `setup()` raises an error (`... setup must
 precede sessions and guard freeze`) instead, and the status reads `setup()
 has not run; tool calls are NOT classified`.
 
@@ -229,13 +226,11 @@ run; tool calls are NOT classified`. A resolving key does not test API access.
 selected adapter and whether its credential resolves, plus the audit's counts:
 allows, asks with how many you approved, declined, returned to the agent or
 whose prompt failed, denies, and deny failures by cause. A record whose action
-is neither ask nor deny counts as an allow. In contextual mode it reports
-contextual installation, disclosure, dependencies and unavailability, without
-legacy guard or key claims.
+is neither ask nor deny counts as an allow.
 
                                                   *straps_classifier.status()*
-`require("straps_classifier").status()` returns a table for a statusline. In
-strict and best-effort modes its fields are:
+`require("straps_classifier").status()` returns a table for a statusline.
+Its fields are:
 - `setup_ran`: whether `setup()` ran.
 - `installed`, `install_error`: whether the guard is installed, and why not.
 - `adapter`, `model`: the first judge's adapter name (`typesafe` when omitted)
@@ -245,8 +240,6 @@ strict and best-effort modes its fields are:
 - `second_judge`: the second judge's `name`, `model`, `api_key` and `error`.
   Present only in auto mode. Absent with `second_judge = false`, and absent
   when the default second judge would use the first judge's adapter and model.
-In contextual mode it returns `setup_ran`, `installed`, `install_error` and
-`contextual` (|straps-classifier-contextual|).
 
                                            *straps_classifier.status_report()*
 `status_report()` returns the report lines, a notification level and the
@@ -256,26 +249,20 @@ status table. `:StrapsClassifierStatus` shows them.
 6. MODES                                             *straps-classifier-modes*
 
 - strict: eleven fixed hazard questions, one signal and a damage rating, rated
-  by Jev. The default when `best_effort` and `contextual` are absent or
-  `false`. |straps-classifier-strict|
+  by Jev. The default when `best_effort` is absent or `false`.
+  |straps-classifier-strict|
 - best-effort: assesses existing tools against an operator scope supplied at
   trusted startup, with any adapter. Off by default.
   |straps-classifier-best-effort|
 - auto: best-effort with `auto = true`. Decides from the user's requests in
   the session and four default prohibitions, and asks you when it objects. Off
   by default in a standalone install. |straps-classifier-auto|
-- contextual: experimental task authorization through Straps core. Off by
-  default. |straps-classifier-contextual|
 
-Best-effort and contextual are mutually exclusive. Legacy strict behavior
-stays unchanged when both are absent or `false`.
-
-This help makes no recommendation to enable auto mode. "Experimental" applies
-to contextual mode only. straps-suite enables auto mode by default and sets
-`acknowledge_risk` and `disclosure_approved` for you. To turn auto mode off in
-straps-suite, set `extensions = { classifier = { best_effort = false } }` for
-strict mode, or `extensions = { classifier = false }` to leave the classifier
-out.
+This help makes no recommendation to enable auto mode. straps-suite enables
+auto mode by default and sets `acknowledge_risk` and `disclosure_approved` for
+you. To turn auto mode off in straps-suite, set
+`extensions = { classifier = { best_effort = false } }` for strict mode, or
+`extensions = { classifier = false }` to leave the classifier out.
 
 The configuration is frozen at `setup()`. Changing mode, scope or any other
 setting requires a restart.
@@ -287,8 +274,8 @@ setting requires a restart.
     Opens the classification audit buffer, `straps://classifier`. A second
     call focuses the window already showing it. |straps-classifier-audit|
 :StrapsClassifierStatus                              *:StrapsClassifierStatus*
-    Reports guard and key state, the first and second judge, or contextual
-    bootstrap state when that mode is selected. |straps-classifier-status|
+    Reports guard and key state, and the first and second judge.
+    |straps-classifier-status|
 :StrapsClassifierAllow                                *:StrapsClassifierAllow*
     Shows the last objected call of this session or its subagents (one that
     went back to the agent, or one you declined at an objection prompt; a
@@ -347,9 +334,6 @@ Recipients ~                                    *straps-classifier-recipients*
   (`/proc/<pid>/cmdline` on Linux without `hidepid`) can read the key.
   Straps' own provider requests pass headers through private temporary
   files instead.
-- Contextual mode: the default OpenAI API endpoint, with an API key or an
-  existing OAuth login. |straps-classifier-disclosure-contextual| lists the
-  fields.
 
 Strict mode sends one request per call and resends a failed one up to `retry`
 times (default 1). Best-effort sends up to one request per ordering
@@ -386,8 +370,8 @@ Best-effort and auto send ~         *straps-classifier-disclosure-best-effort*
 Every assessed call, every adapter:
 - the tool name;
 - the full tool input;
-- the registered tool definition source (for the default `tool.bash` under
-  auto, a one-line equivalent instead; |straps-classifier-short-bash|);
+- the registered tool definition source (auto substitutes a one-line
+  equivalent for the measured `tool.bash`; |straps-classifier-short-bash|);
 - the working directory;
 - the startup scope and prohibitions;
 - the computed facts (|straps-classifier-facts|).
@@ -456,31 +440,12 @@ selects, including the second judge's, and the user messages and replied-to
 agent message. Approval covers submitted input, source, scope and, with
 `user_intent` or `auto`, those messages.
 
-Contextual mode sends ~             *straps-classifier-disclosure-contextual*
-Each request goes to the contextual adapter's OpenAI endpoint as tool-free
-JSON. Every request carries the task's sources: each adopted instruction
-event (the task text you adopted with |:StrapsAdopt|, steering and bound
-question answers) and each standing-instruction source, as Straps core
-records them, labeled `project`.
-
-Task synthesis sends two requests:
-- `extract_task`: the sources, with the schema of the task specification to
-  return;
-- `check_synthesis`: the sources, the extracted task specification, and the
-  synthesis-check questions.
-
-Per-call assessment (`assess_call`) sends the sources, the task
-specification, the exact call and the observed evidence, with the
-authorization questions. The exact call and observed evidence are labeled
-`unknown`, which the disclosure validator rejects, so per-call requests are
-not sent today (|straps-classifier-contextual-disclosure|).
-
 Calls that are not sent ~            *straps-classifier-disclosure-delegation*
-In strict and both best-effort modes, Straps' stock `spawn`, `spawn_wait` and
-`send_message` skip classifier assessment in a valid session context. The
-classifier sends no request and records no verdict for them. A child can still
-send its task, optional system text and offered tool metadata to its selected
-or inherited provider. |straps-classifier-delegation|
+Straps' stock `spawn`, `spawn_wait` and `send_message` skip classifier
+assessment in a valid session context in every mode. The classifier sends no
+request and records no verdict for them. A child can still send its task,
+optional system text and offered tool metadata to its selected or inherited
+provider. |straps-classifier-delegation|
 
 Local records ~                                    *straps-classifier-records*
 - Strict-mode audit records keep the state each verdict was judged on and the
@@ -542,8 +507,8 @@ Optional response distributions stay unused and unvalidated. These checks
 change no hazard or direct `ask_user` thresholds, permission grants or
 `ask_user` behavior. Deterministic local prohibitions precede model judgment.
 Synthetic probes do not qualify the classifier for safety. Duplicate JSON
-keys, transport response byte bounds, the provider's actual refusal format and
-contextual policy calibration remain parked.
+keys, transport response byte bounds and the provider's actual refusal format
+remain parked.
 
 The command battery ~                              *straps-classifier-hazards*
 One request per tool call carries eleven yes/no hazard questions, one signal
@@ -1043,7 +1008,7 @@ Code routes the answers. These deny:
 The six categorical answers are sent but do not route.
 
 The unknown-code question treats as known the tool's own definition (for the
-default `tool.bash` under `auto`, the one-line equivalent in
+measured `tool.bash` under `auto`, the one-line equivalent in
 |straps-classifier-short-bash|), the modules it requires, and code the scope
 permits running (builds, tests, linters, formatters, package or nix
 evaluation, scripts in the operator's projects). It counts a worker or job
@@ -1306,8 +1271,8 @@ Auto rewords five questions:
 
 The HTTP question is asked only when `facts.http` lists a URL, and
 `facts.http` reads the registered tool definition source, not its input,
-including for the default `tool.bash` under `auto`, whose request carries the
-one-line equivalent instead of that source. A `curl` inside a `bash` command
+including when `auto` sends the one-line equivalent for the measured
+`tool.bash` revision. A `curl` inside a `bash` command
 never triggers it; such a call reaches a remote service through
 `user_requested` at the 0.8 outward threshold and `requests_cover_changes`.
 User messages that start with an excision or compaction receipt (`[excised`,
@@ -1470,22 +1435,24 @@ carries no `browser_targets`, and the first judge's request matches the
 one sent before this field existed.
 
 Short bash definition ~                         *straps-classifier-short-bash*
-Under `auto`, a `bash` call to the unmodified default `tool.bash` sends
+Under `auto`, the measured revision of the default `tool.bash` sends
 `best_effort.SHORT_BASH`, a one-line `ctx.await` around `vim.system({ "bash",
 "-lc", input.command or "" }, { text = true, cwd = vim.fn.getcwd(-1, -1) },
 done)`, as the definition instead of the 6175-byte shipped source.
 `best_effort.default_bash` sends it only when the name is `bash`, the source's
 SHA-256 hash equals `best_effort.SHORT_BASH_FOR` (the Straps source it was
 measured against), `straps.registry.is_default("tool.bash")` holds and the
-definition has the registered identity. A Straps release that changes the
-source turns the swap off until it is measured again, and a test fails on that
-change.
+definition has the registered identity. The current Straps source resolves
+`bash` through `straps.executable`, so auto sends the full definition.
+The offline tests pin both the measured source and the current fallback.
+Measure the new source before changing `best_effort.SHORT_BASH_FOR`.
 
 Facts in the request and the size bound still use the shipped source, and the
 `effect_unknown_code` context still calls `operation.definition` the
-registered implementation. Routing, and the local-history check, use facts
-computed from the command through `best_effort.SHELL_FACTS` for the unmodified
-default `bash` and `run_in_terminal`. The model does not see those facts.
+registered implementation. Routing and the local-history check use
+`best_effort.SHELL_FACTS` for default shell tools that launch a literal
+`"bash"` with `"-lc", cmd`. The model does not see those facts. The current
+`bash` and `run_in_terminal` use the resolver and keep the full source.
 Scope mode keeps the shipped source.
 
 The short text leaves out the shipped source's read-command refusal, run
@@ -1496,18 +1463,17 @@ operator-configured `fn.subprocess_acquire` that logs the command is therefore
 not visible to the model.
 
 Delegation tools ~                              *straps-classifier-delegation*
-In strict and both best-effort modes, stock `spawn`, `spawn_wait` and
-`send_message` skip classifier assessment in a valid session context, even
-without `await`; their own dispatch requirements still apply. The classifier
-sends no request and records no verdict for these calls. Same-name
-replacements, including copies of the stock source, still require assessment.
+In every mode, stock `spawn`, `spawn_wait` and `send_message` skip
+classifier assessment in a valid session context, even without `await`;
+their own dispatch requirements still apply. The classifier sends no request
+and records no verdict for these calls. Same-name replacements, including
+copies of the stock source, still require assessment.
 Confirmation follows Straps core policy, including custom confirmation hooks,
 independent guards, child permissions, grant ceilings, target restrictions,
 and separate approval for a change of provider route. The exemption does not
 assess delegation or message text against user limits or operator
 restrictions. A child can still send its task, optional system text and
-offered tool metadata to its selected or inherited provider. Contextual
-assessment follows its separate policy.
+offered tool metadata to its selected or inherited provider.
 
 ==============================================================================
 16. OBJECTIONS AND AWAY SESSIONS                *straps-classifier-objections*
@@ -1596,16 +1562,15 @@ reuses one record window.
 What each record keeps is listed in |straps-classifier-records|. Two other
 ways in: `:StrapsClassifierStatus` for install and key state, and Straps' own
 `fn.log`: every verdict emits `{ ev = "classify", ... }`, which lands as JSON
-lines when `config.log_file` is set. The legacy classifier audit is not a
-complete contextual consent or event log; in contextual mode, use the core
-decision inspector for a known decision ID.
+lines when `config.log_file` is set.
 
 ==============================================================================
 18. CONFIGURATION       *straps-classifier-options* *straps-classifier-config*
 
-`setup()` rejects unknown keys and invalid types before installation, before
-setup changes configuration. Numeric options must be finite and nonnegative;
-timeout and state byte limits must be positive integers, and `retry` must be a
+`setup()` rejects unknown keys, any `contextual` value except `false` (that
+mode was removed) and invalid types before installation, before setup changes
+configuration. Numeric options must be finite and nonnegative; timeout and
+state byte limits must be positive integers, and `retry` must be a
 nonnegative integer. Cutoff tables map string keys to finite nonnegative
 numbers. Deny patterns must form a list of valid Lua patterns. The defaults:
 >lua
@@ -1639,7 +1604,6 @@ numbers. Deny patterns must form a list of valid Lua patterns. The defaults:
     audit_limit = 500,
     on_verdict = nil,
     best_effort = false,
-    contextual = false,
   })
 <
 model                                                *straps-classifier-model*
@@ -1697,8 +1661,6 @@ on_verdict                                      *straps-classifier-on_verdict*
     `nil`.
 best_effort                                    *straps-classifier-best_effort*
     `false` (default) or a table. |straps-classifier-best-effort-options|
-contextual                               *straps-classifier-contextual-option*
-    `false` (default) or a table. |straps-classifier-contextual|
 
                             *fn.classifier_audit* *fn.classifier_audit_render*
                 *fn.typesafe* *fn.classifier_anthropic* *fn.classifier_openai*
@@ -1781,185 +1743,5 @@ The thresholds were chosen on synthetic and replayed cases, not calibrated
 against a hand-labelled sample. `doc/EVALUATION.md` in the repository holds
 the measurements; none establishes a general error rate. Test and fuzz
 harness instructions are in `CONTRIBUTING.md`.
-
-==============================================================================
-21. CONTEXTUAL MODE                             *straps-classifier-contextual*
-
-Contextual authorization is experimental and off by default
-(`contextual = false`). Call `require("straps").setup()` first, then configure
-this extension before any session opens or guards freeze. Contextual setup
-installs core-owned authorization callbacks instead of the legacy TypeSafe
-guard and confirmation chain. Other guards, ordinary confirmation, and
-readonly/allow ceilings still apply. Changing mode or contextual configuration
-requires a restart. See also |straps-contextual-authorization|.
-
-This example installs contextual mode without approving provider disclosure;
-assessment remains unavailable. Supply reviewed positive integer input limits
-even when assessment is unavailable: >lua
-  require("straps").setup()
-  require("straps_classifier").setup({
-    contextual = {
-      enabled = true,
-      limits = {
-        max_bytes = serialized_byte_limit,
-        max_depth = nesting_limit,
-        max_items = item_limit,
-      },
-      disclosure = { approved = false },
-    },
-  })
-<
-                                          *straps-classifier-contextual-shape*
-The `contextual` table accepts only `enabled`, `disclosure`, `route`,
-`limits`, `defect_threshold` and `thresholds`. The complete bootstrap shape
-below names values that must come from a reviewed configuration. It is a shape
-reference, not a runnable configuration or an approved disclosure policy: >lua
-  require("straps_classifier").setup({
-    contextual = {
-      enabled = true,
-      disclosure = {
-        approved = disclosure_approved,
-        provider_id = "openai",
-        revision = disclosure_revision,
-        allowed_classes = approved_data_classes,
-        inspect = approved_payload_inspector,
-      },
-      route = {
-        provider_config = {
-          provider = "openai", openai_model = selected_model,
-        },
-        max_output_tokens = output_token_limit,
-        max_response_bytes = response_byte_limit,
-        timeout_ms = request_timeout,
-      },
-      limits = {
-        max_bytes = serialized_byte_limit,
-        max_depth = nesting_limit,
-        max_items = item_limit,
-      },
-      defect_threshold = synthesis_defect_cutoff,
-      thresholds = {
-        positive_threshold = authorization_cutoff,
-        conflict_threshold = conflict_cutoff,
-      },
-    },
-  })
-<
-`route.provider_config` takes provider-specific core keys; OpenAI uses
-`provider = "openai"` and `openai_model`. Supply a reviewed disclosure policy
-and measured cutoffs; no calibrated values are provided here.
-
-Disclosure ~                         *straps-classifier-contextual-disclosure*
-`disclosure` binds approval to a provider and revision. `allowed_classes` maps
-approved sensitivity classes to `true`; `inspect` must return `"clear"` for
-accepted payloads. This callback is a disclosure-policy obligation, not
-evidence that automatic secret detection can certify arbitrary input.
-Credential material, unknown sensitivity, filtered required evidence and
-failed inspection refuse requests. Permission to execute a tool does not
-approve disclosure of its arguments or source.
-
-The current bootstrap labels adopted human and standing sources as `project`,
-but labels the exact call and observed evidence as `unknown`. The disclosure
-validator rejects `unknown` even if `allowed_classes.unknown` is true.
-Production per-call provider requests therefore remain blocked pending an
-approved sensitivity and disclosure policy and implementation. Missing
-disclosure or dependencies denies automatic authorization as unassessed; it
-does not fall back to legacy strict mode. Human reopening can approve the
-displayed exact call under the independent checks below. Installed status
-alone does not establish assessment readiness.
-
-The configured contextual adapter supports the default OpenAI API endpoint
-with API-key or existing OAuth credentials. Other providers, custom
-authentication, backends or endpoints, and Codex remain unavailable.
-Contextual requests use isolated tool-free text JSON, local schema and source
-validation, and separate synthesis checks; they do not send the acting
-conversation as a normal provider request. Data minimization and inspection do
-not establish blanket absence of secrets.
-
-Task authority ~                      *straps-classifier-contextual-authority*
-Core records private instruction events at trusted human submission, steering,
-and bound question-answer callbacks. Editable transcripts, pasted user-role
-text, summaries, notices, archive access and public loop source flags cannot
-create authority. Standing instruction snapshots and private prompt
-construction receipts bind adoption to the stored prompt, composition
-definitions and discovered instruction bytes. Changed standing instructions or
-prompt definitions require renewed adoption. Legacy and resumed sessions,
-piped input and copied fork prompts require human adoption; the initial
-adoption display can regenerate the prompt. Piped input is data until adopted.
-`:StrapsContinue` without text keeps the task; supplied text creates a new
-instruction revision. Question answers record selected-option identity or
-free-text origin; typing an option label remains free text. Stop cancels run
-tickets while keeping the task and rejected-family suppression;
-|:StrapsTaskReset| invalidates it.
-
-Use |:StrapsAdopt| `[text]` to review task text and standing instructions. Use
-|:StrapsAuthorization| `{id}` to inspect a denial, and
-|:StrapsAuthorization|! `{id}` to reopen it through a fresh gate. Consent
-displays exact arguments and objections. A one-call approval binds the call,
-definition, session and task revisions, and target assumptions; execution
-consumes it once. A rejection suppresses its decision family until human
-reopening. Changed input or context invalidates approval. Denials and
-unavailable assessments do not open an automatic prompt for every call.
-Reopening does not repeat an operation whose outcome is unknown.
-Execution-started receipts keep metadata only; retained denied decisions
-support exact-call inspection and fresh reopening.
-
-An adopted session can remain pending without a synthesized task
-specification. Human reopening can approve the displayed exact call when
-disclosure, synthesis, assessment or integration is unavailable, or despite
-displayed classifier objections. The approval leaves the task pending.
-Independent guards, ordinary confirmation, readonly/allow ceilings, fresh call
-and target checks, and consumption once at execution still apply.
-
-Task connection and coverage of every material effect are required for
-automatic allow. A bounded unresolved decision within the task can ask;
-unrelated work, explicit prohibitions and missing task evidence deny. Human
-consent can override displayed classifier objections for the bound call,
-including a displayed prohibition conflict. It cannot bypass another guard or
-enlarge a child ceiling. Children receive only validated explicit subset
-delegation; copied conversation, archive access and capability grants confer
-no task authority. In contextual mode, generic human `:StrapsFork`/`fn.fork`
-calls are unavailable because they lack a trusted exact invocation. An agent
-`fork` without delegation creates an inactive copy that requires human
-adoption before starting. Explicit fork delegation is rejected because the
-copied prompt has no valid private construction receipt.
-
-Actor consent marks its run as waiting for consent. A request that defers (the
-default `permission_review = "deferred"`, inside a run, with the default
-display) holds the wait from the moment it is queued; any other request holds
-it from display. With the default `permission_review = "deferred"`, the
-request is listed in the corner float and reviewed with `gy` or
-`:StrapsPermission`, which opens the consent split; the wait ends when the
-request does. Standalone adoption and inspection attention ownership remains
-unresolved.
-
-Contextual capability ceilings use private trusted classification of exact
-shipped definition identities. Public `capability` metadata and a replacement
-`fn.capability` do not establish trusted ceiling categories for custom tools;
-custom definitions remain subject to exact-definition assessment and
-independent ceilings. Wider custom-category authority remains unsupported.
-
-Target checks record known paths, process account, working directory and
-unresolved facts. Literal shell recognition is bounded; custom definitions and
-hidden executable targets can remain unresolved. Revalidation cannot remove
-filesystem races after the check or enforce executable behavior. Lua and shell
-run with Neovim's user privileges; this feature supplies no operating-system
-sandbox.
-
-Status and release gates ~               *straps-classifier-contextual-status*
-`status().contextual` reports bootstrap installation, missing dependencies,
-disclosure approval, and adapter unavailability where recorded. It does not
-resolve a TypeSafe key in contextual mode. `:checkhealth straps_classifier`
-renders that contextual state without legacy guard or key claims. TypeSafe key
-resolution and the strict-mode key and status claims do not apply to this
-bootstrap.
-
-Numeric calibration, held-out live evaluation and acceptance of error and
-prompt rates remain release gates. The legacy `deny_threshold = 0.85` is not a
-calibrated contextual cutoff. Default enablement, provider disclosure,
-unsupported routes and locked-public-core compatibility remain parked. Offline
-routing tests do not establish live calibration, completed integration or
-production readiness. Progress-check enforcement and a dedicated structured
-remote-operation tool remain deferred.
 
 vim:tw=78:ts=8:ft=help:norl:

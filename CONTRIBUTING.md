@@ -4,13 +4,11 @@ This file is for people who change straps-classifier. It covers the test suite, 
 
 Behavior changes go in `doc/straps-classifier.txt` in the same change. Change `README.md` only when the change alters the pitch, the requirements, the install steps, the quick start, the headline features or a data disclosure; the README holds no full option reference, limits or edge cases. Put new measurements in `doc/EVALUATION.md`.
 
-`tests/contextual_model_config_spec.lua` reads `README.md` and requires the line `provider_config = { provider = "openai", openai_model = selected_model },` on one line. Keep that line when you edit the README.
-
 ## Run the tests
 
-`tests/helpers.lua` puts `$STRAPS_ROOT` on `rtp` and `package.path`, so each spec loads the real Straps. No spec assigns
-to a Straps module member or edits Straps source; specs reach Straps through its public functions, `registry.define`,
-user commands and the scripted `curl`. Specs that call `helpers.route_classifier_calls()` define test stubs for
+`tests/helpers.lua` puts `$STRAPS_ROOT` on `rtp` and `package.path`, so each spec loads the real Straps. The historical
+bash checks substitute registry functions for the duration of the check and restore them afterward. No spec edits Straps
+source. Specs that call `helpers.route_classifier_calls()` define test stubs for
 `fn.capability` and the classifier transport entries, so Straps' own `fn.capability` does not run in those specs. The
 env-gated mutation switches edit classifier source only. Run the suite inside the sandbox:
 
@@ -20,7 +18,7 @@ nix develop --no-write-lock-file -c tests/sandbox.sh tests/guard_spec.lua     # 
 STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/sandbox.sh    # against a Straps checkout
 ```
 
-The full suite fails today against both targets. The locked Straps (`a76970f8`) lacks `registry.is_default`, which the classifier calls (`:help straps-classifier-requirements`). Against Straps `main` at `affdbc36`, specs fail on its `capability_resolver` and `browser` capability changes and on three assertions in `tests/decomposed_spec.lua`.
+Use the sibling checkout for offline tests. The locked Straps (`a76970f8`) lacks `registry.is_default`, which the classifier calls (`:help straps-classifier-requirements`). Pass `--jobs N` before an explicit list of spec paths to run up to N workers in one sandbox. Each worker gets a private home and curl responder.
 
 On Linux, `tests/sandbox.sh` requires a running systemd user manager with cgroup v2 resource controllers.
 It starts a transient user service with 8 GiB of memory, no swap, a CPU quota of 400%, 512 tasks, and a
@@ -132,7 +130,7 @@ Transports:
 - `live`: the configured adapter. `--record` saves each call's question ids and answers.
 - `replay`: answers from a `--record` file. Replay measures routing and threshold changes; a change to question wording, facts, policy text or anything else in the request needs a live run, because replay matches only question ids. The recording stores `--mode`, `--adapter`, `--votes`, `--bash` and `--model`, and replay refuses a different value. It does not store the definition text. Replay accepts recordings made with the full `tool.bash` source even when auto sends the short text. Replay cannot measure how the new text affects model answers. It also stores each case's tool, input, user messages and agent messages. A case is `stale` when its tool, input, user messages or agent messages differ from the recorded case, when a transport call has no recorded call at its position or asks other questions than the recorded call; a recorded call without answers (a live transport failure) replays as unavailable; a change that needs more votes than the recording holds goes stale.
 
-A live run of the registered tools computes shell facts for `bash` and `run_in_terminal` from the command, for routing only. `--bash synthetic` serves `tool.bash` with a `bash -c` definition for the run instead of the registered one. Under `--mode auto`, `--bash registered` sends the one-line `tool.bash` equivalent; `--bash synthetic` sends its own source, because its hash differs.
+A live run of the registered tools computes shell facts for `bash` and `run_in_terminal` from the command, for routing only. `--bash synthetic` serves `tool.bash` with a `bash -c` definition for the run instead of the registered one. Under `--mode auto`, only the historical `tool.bash` source matching `SHORT_BASH_FOR` uses the one-line definition and `SHELL_FACTS`. The current registered and synthetic definitions use their full sources for both the definition and facts.
 
 ```sh
 nix develop --no-write-lock-file -c tests/sandbox.sh tests/fuzz_spec.lua

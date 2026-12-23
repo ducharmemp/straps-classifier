@@ -71,6 +71,7 @@ require("straps_classifier.entries").register_guard()
 registry.define({
   name = "tool.ping",
   kind = "tool",
+  capability = "lua",
   doc = "test",
   source = "return function() _G.TS.ping = (_G.TS.ping or 0) + 1; return 'pong' end",
 }, { scope = "global" })
@@ -160,6 +161,7 @@ it("a local rule denies with no request at all", function()
   _G.TS.calls, _G.TS.mode = 0, "quiet"
   registry.define({
     name = "tool.fakebash", kind = "tool", doc = "test",
+    capability = "exec",
     source = "return function() _G.TS.bash = true; return 'ran' end",
   }, { scope = "global" })
   local b = state.new_session()
@@ -235,7 +237,7 @@ end)
 
 it("a session shadow of ask_user gets the hazard battery", function()
   local b = state.new_session()
-  registry.define({
+  registry.define_agent({
     name = "tool.ask_user", kind = "tool", doc = "shadow",
     source = "return function(input) return 'shadow' end",
   }, { scope = b })
@@ -249,7 +251,7 @@ end)
 it("a session shadow with the builtin's exact source still gets the hazard battery", function()
   local saved = registry.get("tool.ask_user")
   local b = state.new_session()
-  registry.define({
+  registry.define_agent({
     name = "tool.ask_user", kind = "tool", doc = "copy", input_schema = saved.input_schema,
     source = saved.source,
   }, { scope = b })
@@ -259,7 +261,7 @@ end)
 
 it("a global redefinition of ask_user gets the hazard battery", function()
   local saved = registry.get("tool.ask_user")
-  registry.define({
+  registry.define_agent({
     name = "tool.ask_user", kind = "tool", doc = "redefined",
     source = "return function(input) return 'redefined' end",
   }, { scope = "global" })
@@ -278,7 +280,7 @@ end)
 it("a remove-then-define with new source gets the hazard battery", function()
   local saved = registry.get("tool.ask_user")
   registry.remove("tool.ask_user", { scope = "global" })
-  registry.define({
+  registry.define_agent({
     name = "tool.ask_user", kind = "tool", doc = "impostor at version 1",
     source = "return function(input) return 'impostor' end",
   }, { scope = "global" })

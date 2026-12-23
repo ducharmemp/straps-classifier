@@ -89,7 +89,7 @@ local function check(name, fixture, authorized, expected, mode)
   local default = assert(registry.get(full))
   equal("original", true, registry.is_default(full), false)
   if mode == "shadow" then
-    registry.define({ name = full, kind = "tool", source = default.source }, { scope = buf })
+    registry.define_agent({ name = full, kind = "tool", source = default.source }, { scope = buf })
     local resolved = assert(registry.get(full))
     equal("identity", false, assert(resolved.identity) == assert(default.identity), true)
   elseif mode == "unavailable" or mode == "scope" then

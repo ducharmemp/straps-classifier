@@ -828,7 +828,7 @@ describe("default tool.bash definition text under auto", function()
   local auto = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true }
   local measured = 'return function(input, ctx) return ctx.await(function(done) vim.system({ "bash", "-lc", input.command or "" }, { text = true, cwd = vim.fn.getcwd(-1, -1) }, done) end) end'
   local input = { command = "ls" }
-  local function shipped() return registry.get("tool.bash") end
+  local shipped = helpers.measured_bash
   local function sent(name, definition, mode, limit)
     local configured = vim.tbl_extend("force", mode or auto, { max_request_bytes = limit })
     local payload, reason = best.payload(name, input, { best_effort = configured }, definition, "/w", { "List files." })
@@ -846,6 +846,12 @@ describe("default tool.bash definition text under auto", function()
     assert.equals(measured, best.SHORT_BASH)
     assert.equals(best.SHORT_BASH_FOR, vim.fn.sha256(shipped().source))
     assert.is_true(registry.is_default("tool.bash"))
+    local current = registry.get("tool.bash")
+    assert.equals("2f282356d8a9cd38f5049cca642c201217acd22453a72e075d2864e8188ab406", vim.fn.sha256(current.source))
+    local text, payload = sent("bash", current)
+    assert.equals(current.source, text)
+    assert.same(facts.compute(current.source, input), payload.state.facts)
+    assert.is_table(payload.state.facts.http)
   end)
 
   it("sends the measured text for the default tool.bash under auto and keeps facts from the shipped source", function()

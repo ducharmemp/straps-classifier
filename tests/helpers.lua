@@ -56,8 +56,15 @@ function M.route_classifier_calls()
 end
 
 function M.tool(name, source)
-  require("straps.registry").define({ name = "tool." .. name, kind = "tool", doc = "test tool", source = source },
+  require("straps.registry").define({ name = "tool." .. name, kind = "tool", doc = "test tool", capability = "exec", source = source },
     { scope = "global" })
+end
+
+function M.measured_bash()
+  local entry = require("straps.registry").get("tool.bash")
+  entry.source = entry.source:gsub('require%("straps%.executable"%)%("bash", vim%.fn%.getcwd%(%-1, %-1%)%)', '"bash"')
+    :gsub('  elseif capped and %(res%.signal.-res%.signal %.%. "%)"\n', '')
+  return entry
 end
 
 local curl = {}

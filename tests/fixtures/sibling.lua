@@ -1,0 +1,10 @@
+local helpers = require("tests.helpers")
+helpers.setup()
+
+it("uses a private responder while the other worker runs", function()
+  assert(vim.wait(3000, function() return vim.fn.filereadable("/tmp/failed-worker") == 1 end), "no concurrent probe")
+  assert.are_not.equal(helpers.curl.dir, vim.fn.readfile("/tmp/failed-worker")[1])
+  helpers.curl.respond_static({ stdout = "sibling" })
+  vim.fn.writefile({}, "/tmp/sibling-worker")
+  assert.equals("sibling", vim.system({ "curl", "https://example.com" }):wait().stdout)
+end)

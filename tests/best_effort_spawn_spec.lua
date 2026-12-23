@@ -58,7 +58,7 @@ helpers.stub("fn.typesafe", transport)
 _G.CLASSIFIER_STUBS.independent_guard = function(op, name)
   if op == "before" and name == guard_block then return false, "independent refusal" end
 end
-registry.define({ name = "hook.guard.independent", kind = "hook",
+registry.define_agent({ name = "hook.guard.independent", kind = "hook",
   source = "return function(...) return _G.CLASSIFIER_STUBS.independent_guard(...) end" })
 before_each(function()
   buf, children, classified, sent, prompts, answer, guard_block = state.new_session(), {}, {}, {}, {}, false, nil
@@ -106,7 +106,7 @@ local function contains(needle, text)
   expect(true, type(text) == "string" and text:find(needle, 1, true) ~= nil, false, needle .. " in " .. tostring(text))
 end
 local function replace(name, source)
-  registry.define({ name = "tool." .. name, kind = "tool", source = source }, { scope = buf })
+  registry.define_agent({ name = "tool." .. name, kind = "tool", source = source }, { scope = buf })
 end
 
 it("preserves the stock predecessor across repeated setup", function()

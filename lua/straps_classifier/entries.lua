@@ -45,8 +45,7 @@ function M.clear_verdict(bufnr)
   end
 end
 
-function M.register(contextual)
-  if contextual then return end
+function M.register()
   local registry = require("straps.registry")
   require("straps_classifier.questions").snapshot_ask_user()
 
@@ -667,7 +666,7 @@ return function(op, name, input, ctx, info)
 
   local bufnr = ctx and ctx.bufnr or nil
   local cfg = plugin.effective and plugin.effective() or plugin.config
-  if not cfg.contextual and entries.is_stock_agent(name, ctx) then
+  if entries.is_stock_agent(name, ctx) then
     return
   end
   if not (ctx and ctx.await) then

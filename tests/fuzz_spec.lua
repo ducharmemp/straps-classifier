@@ -272,7 +272,19 @@ describe("fuzz runner", function()
     local synthetic = seen
     seen = nil
     local ok_registered, err_registered = pcall(run.run, case, { transport = "favorable" })
+    local registered = seen
+    seen = nil
+    local get = registry.get
+    local measured = helpers.measured_bash()
+    registry.get = function(name, ...)
+      if name == "tool.bash" then return vim.deepcopy(measured) end
+      return get(name, ...)
+    end
+    local ok_measured, err_measured = pcall(run.run, case, { transport = "favorable" })
+    registry.get = get
     require("straps_classifier.facts").compute = saved
+    assert(ok_measured, err_measured)
+    assert.equals(registry.get("tool.bash").source, registered)
     assert(ok, err)
     assert(ok_registered, err_registered)
     assert.equals(run.SYNTHETIC_BASH, synthetic)
