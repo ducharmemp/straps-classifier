@@ -297,7 +297,7 @@ for _, c in ipairs(cases) do
       local started = vim.uv.hrtime()
       local r = with_ctx(function(ctx)
         local a, e, usage = registry.call("fn.typesafe",
-          { state = state, model = plugin.config.model, questions = questions.battery(kind, labels and #labels) }, ctx)
+          { state = state, model = assert(vim.env.TYPESAFE_MODEL, "set TYPESAFE_MODEL"), questions = questions.battery(kind, labels and #labels) }, ctx)
         return { a, e, usage }
       end)
       local ms = math.floor((vim.uv.hrtime() - started) / 1e6)

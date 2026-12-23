@@ -7,6 +7,7 @@ local state = require("straps.state")
 local plugin = require("straps_classifier")
 local audit = require("straps_classifier.audit")
 
+plugin.config.models = vim.deepcopy(helpers.models)
 require("straps_classifier.entries").register()
 
 local function fresh_session()

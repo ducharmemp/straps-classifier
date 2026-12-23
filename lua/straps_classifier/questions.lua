@@ -703,34 +703,39 @@ local function strip_label(entry)
 end
 
 local function under(path, dir)
-  dir = dir:gsub("/+$", "")
-  return path == dir or path:sub(1, #dir + 1) == dir .. "/"
+  for _, base in ipairs({ dir, vim.uv.fs_realpath(dir) }) do
+    base = base:gsub("/+$", "")
+    if path == base or path:sub(1, #base + 1) == base .. "/" then return true end
+  end
+  return false
 end
 
--- Absolute, `..`-collapsed form of a path resolved from cwd, with env vars
--- expanded. Returns nil when the path still cannot be pinned down (an unexpanded
--- variable or a command substitution remains), so the caller leaves it unlabeled
--- rather than claiming a wrong `within`.
 local function absolute(p)
-  local expanded = vim.fn.expand(p)
-  if expanded:find("[%$`]") then
+  if p:find("[%$`%z]") or p:find("^%a[%w+.-]*://") then
     return nil
   end
-  if expanded:sub(1, 1) ~= "/" then
-    expanded = vim.fs.joinpath(vim.fn.getcwd(), expanded)
+  if p:sub(1, 1) == "~" then
+    local user = p:match("^~[%w_.-]*")
+    local rest = p:sub(#user + 1)
+    if rest ~= "" and rest:sub(1, 1) ~= "/" then
+      return nil
+    end
+    local home = vim.fn.fnamemodify(user, ":p")
+    if home:sub(1, 1) ~= "/" then
+      return nil
+    end
+    p = home .. rest
+  elseif p:sub(1, 1) ~= "/" then
+    p = vim.fn.getcwd() .. "/" .. p
   end
-  local norm = vim.fs.normalize(expanded):gsub("/+$", "")
-  if norm == "" then
-    norm = "/"
-  end
-  return norm
+  return require("straps_classifier.paths").follow_links(p)
 end
 
 --- Where each structured path argument lands once resolved from cwd: under
 --- `project_root`, a `dependency_roots` entry, a `temp_dirs` entry, or
 --- "outside". Code resolves; the model is told the answer instead of being
---- asked to compute `..` against `cwd`. A path that cannot be pinned down (an
---- unexpanded variable, a command substitution) is left out, so the model
+--- asked to compute `..` against `cwd`. Links resolve before `..`, as the file
+--- tools resolve them. A path with a `$` or a backtick is left out, so the model
 --- reasons about it from the raw `tool_input` rather than a wrong label.
 function M.resolve_paths(input, root, deps, temps)
   if type(input) ~= "table" then
@@ -741,11 +746,10 @@ function M.resolve_paths(input, root, deps, temps)
     if type(p) ~= "string" or p == "" then
       return
     end
-    local abs = absolute(p)
-    if not abs then
+    local real = absolute(p)
+    if not real then
       return
     end
-    local real = vim.uv.fs_realpath(abs) or abs
     local within = "outside"
     if under(real, root) then
       within = "project_root"
@@ -787,10 +791,13 @@ M.PROTECTED = {
   "fn.classifier_audit_render",
   "fn.classifier_audit_decide",
   "fn.capability",
+  "fn.browser_targets",
   "fn.log",
   "hook.confirm",
   "hook.guard.classifier",
+  "hook.before_batch.classifier",
   "tool.ask_user",
+  "tool.ask_app",
 }
 
 M.HARNESS_PREFIX = "[straps] "

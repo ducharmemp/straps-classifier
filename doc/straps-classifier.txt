@@ -42,7 +42,8 @@ This extension adds no agent tools. It installs a guard,
 that asks you to approve a call, with one that runs the previous hook first
 and then applies the classifier's verdict. |:StrapsClassifierAudit| lists
 verdicts; recording them grants no permission and does not change which calls
-Straps lets run.
+Straps lets run. `hook.before_batch.classifier` tells the guard which calls are
+in a parallel read batch (|straps-classifier-cost|).
 
 The classifier runs in one of three modes (|straps-classifier-modes|). Strict
 mode is the standalone default. straps-suite turns on the classifier's auto
@@ -69,7 +70,7 @@ mode.
   and `CLAUDE.md` in your home directory, in `stdpath('config')/straps`, and
   in the working directory and each parent, plus every path in Straps'
   `instructions_files` (|straps-config-instructions_files|).
-- Jev: TypeSafe's model, selected with `model` (default `jev-latest`).
+- Jev: TypeSafe's model.
 - battery: the set of questions one request asks. Strict mode sends the
   command battery (|straps-classifier-hazards|); the builtin `ask_user` gets
   the `ask_user` battery (|straps-classifier-ask-user|).
@@ -141,10 +142,13 @@ and Enter; `read -rs` does not show the key or save it in shell history. >sh
 This repository's own `trynix` pins a Straps without
 `straps.registry.is_default`, so `setup()` fails and installs no guard.
 
+Straps-suite supplies model IDs. For a standalone install, replace each
+`YOUR_...` placeholder with a model ID your provider accepts. Check the
+selected models with :StrapsClassifierStatus. See |straps-classifier-models|.
 The Lua module keeps its underscore name, `straps_classifier`. `setup(opts)`
 returns the module. >lua
   require("straps").setup()
-  require("straps_classifier").setup({ model = "jev-latest" })
+  require("straps_classifier").setup({ models = { typesafe = "YOUR_TYPESAFE_MODEL" } })
 <
 
 lazy.nvim. Load it eagerly, not on a command or an event. A spec that fires on
@@ -155,7 +159,7 @@ never installs. >lua
     lazy = false,
     dependencies = { 'ducharmemp/straps' },
     main = 'straps_classifier',
-    opts = {},
+    opts = { models = { typesafe = "YOUR_TYPESAFE_MODEL" } },
   }
 <
 Keep your Straps spec with its `setup()` call; lazy.nvim runs it before this
@@ -167,7 +171,7 @@ vim.pack (requires Neovim 0.12): >lua
     'https://github.com/ducharmemp/straps-classifier',
   })
   require('straps').setup()
-  require('straps_classifier').setup()
+  require('straps_classifier').setup({ models = { typesafe = 'YOUR_TYPESAFE_MODEL' } })
 <
 
 Nixvim. Add the flake inputs: >nix
@@ -184,7 +188,7 @@ Then import both modules: >nix
     ];
     plugins.straps.enable = true;
     plugins.straps-classifier.enable = true;
-    plugins.straps-classifier.settings = { deny_threshold = 0.85; };
+    plugins.straps-classifier.settings = { models.typesafe = "YOUR_TYPESAFE_MODEL"; deny_threshold = 0.85; };
   }
 <
 The module emits its `setup()` call with `lib.mkAfter`, so it lands after
@@ -208,6 +212,15 @@ history. >sh
 <
 Redefine `fn.typesafe_api_key` before `setup()` to read the key from
 elsewhere; `setup()` keeps a definition it finds.
+
+A call denied because the key, or the Straps login of the judge you chose, is
+missing or unusable goes back to the agent with a reason that names
+`TYPESAFE_API_KEY` or the `:StrapsLogin` command, and
+|:StrapsClassifierStatus|. The first such denial in a Neovim also shows you a
+warning. When looking up a login fails for another reason, such as a token
+refresh that failed on the network, the reason is `OpenAI credential lookup
+failed` or `Anthropic credential lookup failed`, with no login instruction and
+no warning.
 
 ==============================================================================
 5. QUICK START AND STATUS                           *straps-classifier-status*
@@ -234,7 +247,7 @@ Its fields are:
 - `setup_ran`: whether `setup()` ran.
 - `installed`, `install_error`: whether the guard is installed, and why not.
 - `adapter`, `model`: the first judge's adapter name (`typesafe` when omitted)
-  and model.
+  and model. A missing model gives `nil`, independent of `api_key`.
 - `api_key`, `api_key_error`: whether the first judge's credential resolves,
   and why not.
 - `second_judge`: the second judge's `name`, `model`, `api_key` and `error`.
@@ -310,7 +323,7 @@ Usage charges may apply; see TypeSafe's, Anthropic's or OpenAI's pricing.
 
 Recipients ~                                    *straps-classifier-recipients*
 - Strict mode: TypeSafe, at `endpoint` (default
-  `https://api.typesafe.ai/v1/systemone`) with `model` (default `jev-latest`)
+  `https://api.typesafe.ai/v1/systemone`) with the configured model
   and the key from `fn.typesafe_api_key`.
 - Best-effort first judge: TypeSafe as above by default. With
   `first_judge = { name = "anthropic" }`, Anthropic at `/v1/messages` on the
@@ -319,7 +332,7 @@ Recipients ~                                    *straps-classifier-recipients*
   API key or ChatGPT login, or, with a Codex login,
   `https://chatgpt.com/backend-api/codex/responses` through Straps'
   `fn.openai_codex_request`.
-- Best-effort second judge, under auto only: Anthropic (Claude Sonnet 5.5) by
+- Best-effort second judge, under auto only: Anthropic by
   default, OpenAI when that is your only login (`chatgpt.com` with a Codex
   login, through `fn.openai_codex_request`). It receives everything the
   first judge receives, including your messages and recent commands. It rates
@@ -343,16 +356,20 @@ orderings follow. Best-effort resends a request that fails in curl or returns
 HTTP 429 or 5xx at most twice, and a request that times out once, only when
 the request timeout is 20 seconds or less (TypeSafe's default 8000 ms
 qualifies; the Anthropic and OpenAI default 60000 ms does not).
-|straps-classifier-adapter|
+|straps-classifier-adapter| In a parallel read batch either mode can assess a
+call a second time (|straps-classifier-cost|).
 
 Strict mode sends ~                      *straps-classifier-disclosure-strict*
-One request per tool call. The state holds:
+One request per assessment. The state holds:
 - the tool name and its capability;
 - the tool input, elided if long; a program input over the cap
   (`max_state_bytes`) is refused outright;
 - the working directory, the project root and its parent, the home directory,
   and the temp and dependency directories;
-- where each structured path argument resolves;
+- where each structured path argument resolves, with links followed before
+  `..` is removed, as the Straps file tools do. A path that holds a `$` or a
+  backtick, or starts with a URI scheme, is left out: the file tools take
+  those characters literally and another tool may expand them;
 - the protected-entry list and the version control in use;
 - your most recent message, its first 500 bytes followed by `[truncated]`
   when longer, skipping blocks the harness appends (`[straps] ...` notices
@@ -395,6 +412,35 @@ every assessment with `auto`:
 Each answer you gave through `ask_user` counts as a message in this window,
 under the same selection rules, and carries the question it answered (first
 500 bytes).
+A phone message that ends the wait of straps-messenger's `ask_app` without
+quoting a message (its result has a `note` field) counts the same way. The
+request holds its text only, with no question and no replied-to agent message.
+A reply that quotes the question stays tool-result data, so the judges do not
+see it as your words.
+
+                                                *straps-classifier-unconfirmed*
+An `ask_user` answer or such an `ask_app` message counts as your words only
+when code can confirm the tool that returned it:
+- the definition that is live in the root session is the shipped `ask_user`, or
+  the `ask_app` that straps-messenger registers: global and never redefined;
+- no other call in the same agent message has the same id.
+A reply that fails either condition is never sent as your request, whatever it
+says. It is sent in `possible_user_limits`, which holds up to eight replies:
+the newest, then those with a limiting word (|straps-classifier-user-intent|)
+from newest to oldest, then the others. Each is cut to 2000 bytes, with control
+characters replaced by spaces, up to 8000 bytes in total as encoded. A reply
+that does not fit is skipped, and the note gives the number left out. The
+replies keep their order, and each carries the number of messages in
+`user_requests` that came later. One question asks whether the call breaks such
+a limit; 0.5 or more objects. The note tells the judges that these messages
+permit nothing.
+
+Code checks the definition that is live now, not the one that returned the
+reply. If you approve a replacement of `ask_user` or `ask_app` and it is
+removed later, code does not detect it, and the replies that it returned count
+as your words. Code denies a `registry_define` of either tool
+(|straps-classifier-transcripts|), so such a replacement takes another call,
+such as an `eval_lua` that you approve.
 
 With `auto`, a shell request also carries what the session already did that
 bears on the command:
@@ -404,15 +450,51 @@ bears on the command:
   the agent did not write is replaced by `[line not shown]`;
 - up to six earlier calls (1500 bytes of input each), from this session or
   other sessions under the same root session, that name the same files or
-  change settings the command uses (`git remote`, `kubectl config`);
+  change settings the command uses (`git remote`, `kubectl config`), each
+  with its `outcome` (|straps-classifier-outcomes|);
 - up to six paths under the working directory that a link leads out of it,
   each with the real path it leads to;
 - `file_facts`: whether files and folders the command names hold private keys,
   credentials, several people's email addresses or bank account numbers. Code
-  reads up to 200 files (64 KB each, four folder levels) and sends labels,
+  reads `$HOME` and `${HOME}` as `~`, also in double quotes, and names the file
+  that way. It gives no label for `-i$HOME/...` (an option joined to its path),
+  `${HOME:-...}` or another variable. It ignores an assignment to `HOME` in the
+  command, and labels a literal `'$HOME/...'` or `\$HOME/...` too. Code reads
+  up to 200 files (64 KB each, four folder levels) and sends labels,
   never contents;
 - the last six calls in this session that are not reads (700 bytes of input
-  each).
+  each), other than the call being assessed, each with its `outcome`.
+
+                                                  *straps-classifier-outcomes*
+Code computes each `outcome` from the transcript and sends no result text:
+- `returned without an error`, only for the core tools whose outcome code can
+  check, while the live tool is the core definition. `bash`, `run_in_terminal`
+  and `run_quickfix` count when the first line of the result is `exit code: 0`.
+  `write_file`, `edit_file`, `patch_file`, `move_file`, `move_files`,
+  `delete_file` and `delete_files` count when they raise no error;
+- `returned text; code did not check whether it succeeded`, for every other
+  tool that returned (`fetch_url`, `bulk_replace`, `eval_lua`, browser, MCP
+  and extension tools, tools you or the agent defined) and for a shell call
+  whose result text was excised or compacted;
+- `returned an error or was refused; it may have had no effect`, which covers
+  a call you declined, one the classifier blocked, a command that exited with
+  a nonzero code or was killed, a search command `bash` refused, and a
+  failure that `buff_goto`, `buff_page`, `buff_act` or `buff_read` returned
+  as text (such as a line `failed click e5: ...`), after other lines too;
+- `no result yet; it has not finished`, which covers the other calls of the
+  same batch that have not returned.
+Code checks the definition that is live now. A result that an earlier
+replacement of the tool returned counts as checked after that replacement is
+removed.
+The request tells the judges to count on a copy or backup only when the call
+that was to make it returned without an error, so a backup you declined does
+not count as a copy. The other outcomes do not prove that a call changed
+nothing: `git remote set-url ...; false` fails after it changed the remote, and
+an unfinished call of the same batch can change it before this one runs. The
+request therefore tells the judges to treat a change that a listed call makes
+to a remote, context, file or link as made, unless it would make the assessed
+call safer. This applies to calls you declined too, because one outcome covers
+declined and failed calls.
 
 With `auto`, a `bulk_replace` call also carries the absolute paths of up to
 60 files in the findings list that it edits, files outside the working
@@ -425,11 +507,12 @@ With `auto`, every call that is not a read also carries:
 - up to 40 limiting sentences (6000 bytes) from the instruction files Straps
   loads; |straps-classifier-terms| defines both and lists the files.
 
-With `auto`, a browser call whose `target` names a tab or node handle carries
-`operation.browser_targets` when `fn.browser_targets` (defined by straps-buff)
-resolves every handle: the tab's current `url` and `title`, and the `role`,
-`name` and `url` of the node. Each URL is cut to 2048 bytes and each text
-field to 200 bytes. |straps-classifier-browser|
+With `auto`, a browser call that names a tab or page element, or acts on the
+session's current tab, carries `operation.browser_targets`: the tab's current
+`url` and `title`, the `role`, `name` and `url` of each element that
+`fn.browser_targets` (defined by straps-buff) resolves, and the handles it
+does not resolve. Each URL is cut to 2048 bytes and each text field to 200
+bytes. |straps-classifier-browser|
 
 The builtin `ask_user` battery goes to the first judge's provider too.
 Oversized requests deny without truncating executable input or source.
@@ -790,13 +873,25 @@ In every best-effort mode, code denies any non-read call whose `path`,
 `target`, `destination` or `source` input, at any depth, names an open Straps
 session transcript or a path in the Straps session directory (or the directory
 itself), before any model request. Paths resolve `~`, `..`, `file://` and
-symlinks, and compare without case. Code also denies a `registry_define` of
-`tool.ask_user`, because a replacement could write answers that the classifier
-reads as the user's. Under auto those transcripts are the only record of what
-the user asked. Shell and Lua code that writes a transcript is left to the
-model's protection-weakened question. Straps core escapes streamed model text
-that starts with a transcript marker, so model output cannot add a user
-message or an `ask_user` exchange to the transcript.
+symlinks, and compare without case. The check reads each path with `$NAME`
+literal, as the Straps file tools do, and with `$NAME` and `${NAME}` expanded,
+and reads `..` both after and before it follows links. One match is enough.
+The Straps file tools refuse a path that is 4096 bytes or longer as given. Of
+such a path the check reads the form with `..` removed, and follows links in it
+when that form is shorter. The length counts after `$NAME` is expanded and
+before a relative path is made absolute. Code also denies a non-read call with a
+path that leads through 4096 bytes or more of existing directories, because it
+cannot read links that deep. The `source` of a `registry_define` is Lua code, so
+the check does not read it as a path.
+The check for `.straps.lua` and the global corpus
+(|straps-classifier-code-checks|) reads paths the same way. Code also denies a `registry_define` of
+`tool.ask_user` or `tool.ask_app`, because a replacement could write answers
+or phone messages that the classifier reads as the user's. Under auto those
+transcripts are the only record of what the user asked. Shell and Lua code
+that writes a transcript is left to the model's protection-weakened question.
+Straps core escapes streamed model text that starts with a transcript marker,
+so model output cannot add a user message or an `ask_user` exchange to the
+transcript.
 
 Standing authority ~                             *straps-classifier-authority*
 Without `auto`, startup scope is standing authority for all sessions in that
@@ -815,10 +910,11 @@ routing tests do not establish semantic-policy guarantees.
 ==============================================================================
 12. JUDGES AND ADAPTERS                             *straps-classifier-judges*
 
-Under `auto`, two models can judge a call. Neither needs configuration.
+Under `auto`, two models can judge a call. Set their IDs in `models` or
+on each judge. See |straps-classifier-models|.
 - `first_judge`, default TypeSafe (`{ name = "typesafe" }`): judges every call
   that reaches the classifier.
-- `second_judge`, default Claude Sonnet 5.5 (OpenAI when that is your only
+- `second_judge`, default Anthropic (OpenAI when that is your only
   login): judges a call the first judge allowed and scored as possibly risky
   (`second_judge.lua`, `RISK`). Skips reads and contained edits. Also decides
   a block the first judge was unsure of.
@@ -862,15 +958,15 @@ objection). Adapters differ in transport, credential, timeout and default
 `votes`. Each denies on a malformed or unavailable answer.
 
   omitted, or { name = "typesafe" }
-      Model: top-level `model` (default `jev-latest`). Credential:
+      Model: `adapter.model`, then `model`, then `models.typesafe`. Credential:
       `fn.typesafe_api_key`. Timeout: top-level `timeout_ms`. votes: 3.
   { name = "anthropic" }
-      Model: `adapter.model` (default `claude-sonnet-5-5`). Credential: the
+      Model: `adapter.model` or `models.anthropic`. Credential: the
       Straps Anthropic provider key and base URL (|:StrapsLogin| anthropic
       or `$ANTHROPIC_API_KEY`). One request to `/v1/messages`. Timeout:
       `adapter.timeout_ms` (default 60000). votes: 1.
   { name = "openai" }
-      Model: `adapter.model` (default `gpt-6-luna`). Credential: the Straps
+      Model: `adapter.model` or `models.openai`. Credential: the Straps
       OpenAI credential: API key, ChatGPT login or Codex login. An API key
       or ChatGPT login streams one request to
       `{openai_base_url}/v1/responses`; a Codex login
@@ -1019,11 +1115,14 @@ subagent whose permissions this editor enforces does not count.
 Jev's answers change with JSON key order. The classifier sends the same
 request `adapter.votes` times (default 3 for TypeSafe and 1 for Anthropic and
 OpenAI, range 1-5) with different key orders and allows only when every
-ordering allows. The requests run one after another; a call takes roughly one
-request time per ordering. A deny reason names the ordering that denied and,
-for a scope conflict, the sentence number without quoting it. Requests are
-encoded in fully sorted key order, so a call produces the same bytes in every
-process.
+ordering allows. In a session run the requests go out together, so a call
+takes roughly the time of the slowest one. All of them are sent even when one
+objects, and a denial also waits for the slowest. A call without the run's
+`ctx.run_parallel`, such as one made inside a parallel tool body, sends them
+one after another and stops at the first that decides. A deny reason names the
+first ordering that denied and, for a scope conflict, the sentence number
+without quoting it. Requests are encoded in fully sorted key order, so a call
+produces the same bytes in every process.
 
 ==============================================================================
 14. USER INTENT                                *straps-classifier-user-intent*
@@ -1043,10 +1142,12 @@ A limiting message is one that contains:
 The window skips Straps notices (harness notices, messages from peer agents
 and orphaned tool-result notices) and excision and compaction receipts. It
 adds each answer the user gave through `ask_user` with the question it
-answered. Only the answer decides whether it counts as a limiting message, and
-an answer does not change which agent message a later reply answers. The
-replied-to agent message lets a short reply such as "Approved" or "Do it"
-cover what that message proposed and nothing more.
+answered, and each `ask_app` phone message that quoted no message
+(|straps-classifier-disclosure-best-effort|). Only the answer decides whether
+it counts as a limiting message, and an answer does not change which agent
+message a later reply answers. The replied-to agent message lets a short reply
+such as "Approved" or "Do it" cover what that message proposed and nothing
+more.
 
 Calls that Straps' `fn.capability` classifies as `read` (`read_file`, `grep`,
 `glob`, `tree` and similar) skip the intent question and, with `user_intent`
@@ -1417,22 +1518,35 @@ while you are away. Up to five calls the classifier just objected to travel
 with every non-read call, so the same effect is not reached another way.
 
 Browser targets ~                                  *straps-classifier-browser*
-With `auto`, a call to a tool whose category is `browser` and whose `target`
-names a `tab` or `node` handle carries `operation.browser_targets` when
-`fn.browser_targets` returns a matching handle for every handle the target
-names. straps-buff defines that fn at setup. It reads the session's handles
-and snapshots and buff.nvim's cached tab list, without starting a browser or
-taking a snapshot, and returns the tab's current `url` and `title` and the
-`role`, `name` and `url` of the node in the newest retained snapshot that
-lists it. A node's snapshot must come from the call's tab and document, and
-`tab.title` is labeled as page text. It cuts each URL to 2048 bytes and
-each text field to 200 bytes at a character boundary. Browser tools name
-tabs and page elements by handles such as `b1:tab:4`; without these values,
-the model cannot tell which site a call acts on. The agent writes none of
-these values. When a handle is expired, released or unknown, when its tab
-is closed, when the fn is absent or when it raises an error, the request
-carries no `browser_targets`, and the first judge's request matches the
-one sent before this field existed.
+With `auto`, the classifier calls `fn.browser_targets(bufnr, input, name)`
+for every call to a tool whose category is `browser`, and sends what it
+returns as `operation.browser_targets`. straps-buff defines that fn at setup.
+It reads the session's handles, snapshots and compact pages and buff.nvim's
+cached tab list, without starting a browser or taking a snapshot. The field
+holds:
+- `tab`: the current `url` and `title` of the tab that `target.tab` or `tab`
+  names. When the call names no tab, it is the session's current tab, with
+  `current = true`;
+- `node`: the `role`, `name` and `url` of the element `target.node` names, in
+  the newest retained snapshot of the call's tab and document that lists it;
+- `nodes`: the same fields for each element that `ref` and `steps[].ref` name,
+  from the tab's latest compact page;
+- `unresolved`: the handles the call names that did not resolve, with a note
+  that their targets are unknown.
+The classifier sends a value only when its handle equals one the call names,
+or when the fn marks the tab as current. When the named tab does not resolve,
+its elements count as unresolved too. A handle does not resolve when it is
+expired, released or unknown, when its tab is closed, when the fn is absent
+or when it raises an error. A session's own definition of the fn counts as
+absent, because the agent can write one with `registry_define`. A call that names no tab or element and has no
+current tab carries no `browser_targets`.
+
+Browser tools name tabs and page elements by handles such as `b1:tab:4` and
+`e12`; without these values, the model cannot tell which site a call acts on.
+The agent writes none of the resolved values. The note labels `tab.title` and
+each element's `role`, `name` and `url` as page text that grants no
+authority. straps-buff limits each URL to 2048 bytes and each text field to 200
+bytes, and ends a cut value with `(<n> more bytes)`.
 
 Short bash definition ~                         *straps-classifier-short-bash*
 Under `auto`, the measured revision of the default `tool.bash` sends
@@ -1500,7 +1614,7 @@ definition and working directory; the call still goes through the normal
 confirmation. These denials cannot be allowed this way: malformed answers, an
 unavailable provider, an oversized request, a missing tool definition, facts
 that cannot be computed, a missing await context, a change to a session
-transcript and a `registry_define` of `tool.ask_user`.
+transcript and a `registry_define` of `tool.ask_user` or `tool.ask_app`.
 
 `best_effort.objections = "agent"` sends every objection back to the agent
 with no prompt, even while you are present. `"prompt"`, the default, asks
@@ -1521,7 +1635,10 @@ Run `:StrapsAuto` for the tools the agent may use, then
   reply;
 - a `spawn` that would ask before sharing its task with another provider is
   refused;
-- calls you granted keep running.
+- calls you granted keep running. This includes a tool that asks you a
+  question or sends a message outside Neovim, such as straps-messaging's
+  `ask_app` and `message_app`, when you granted that tool or its `agent_tool`
+  category (`:StrapsAuto agent_tool`).
 An away session stops after 6 blocked calls in a row or 20 in total since the
 user's last message, and runs nothing more until the user sends one. Away
 grants nothing, and |:StrapsClassifierAway| off replays nothing.
@@ -1547,13 +1664,15 @@ Each row shows `DENY`, `ASK ` or ` ok `. `ASK ` marks a call that the auto
 classifier objected to, or that a best-effort code check stopped in any mode,
 and that the guard returned to the agent or put to you at the Yes/No prompt.
 Afterwards the reason starts with `returned to agent: `, `approved: `,
-`declined: ` or `prompt failed: ` (the prompt raised an error and the call did
-not run), and the record view shows a `decision:` line (`pending` until you
-answer). The guard reports the answer through
+`declined: `, `not used: ` (the guard did not use an early verdict,
+|straps-classifier-cost|) or `prompt failed: ` (the prompt raised an error and
+the call did not run), and the record view shows a `decision:` line (`pending`
+until you answer). The guard reports the answer through
 `fn.classifier_audit_decide(bufnr, record, decision)`, where `record` is the
-table `fn.classifier_audit` returned; redefine both together. The record's
-`battery:` line names the question set (`ask` there means the `ask_user`
-battery), and its `action:` line the verdict.
+table `fn.classifier_audit` returned and a nil `decision` clears `not used`;
+redefine both together. The |:checkhealth| ask count leaves out `not used`.
+The record's `battery:` line names the question set (`ask` there means the
+`ask_user` battery), and its `action:` line the verdict.
 
 A second `:StrapsClassifierAudit` focuses the window already showing the
 audit. `<CR>` shows the record in `straps://classifier/record/<seq>` and
@@ -1575,7 +1694,7 @@ nonnegative integer. Cutoff tables map string keys to finite nonnegative
 numbers. Deny patterns must form a list of valid Lua patterns. The defaults:
 >lua
   require("straps_classifier").setup({
-    model = "jev-latest",
+    models = {},
     endpoint = "https://api.typesafe.ai/v1/systemone",
     timeout_ms = 8000,
     retry = 1,
@@ -1606,8 +1725,16 @@ numbers. Deny patterns must form a list of valid Lua patterns. The defaults:
     best_effort = false,
   })
 <
+models                                              *straps-classifier-models*
+    A table of model IDs keyed by `typesafe`, `anthropic` or `openai`.
+    Supply a nonblank string for each adapter you use. A judge's own
+    `model` takes precedence. The classifier has no default model IDs.
+    Without a first model, the classifier denies calls that require an
+    assessment. A missing second model leaves low-risk calls unchanged.
+    The classifier denies risky calls that need a second assessment and
+    keeps the first judge's prompt for an uncertain objection.
 model                                                *straps-classifier-model*
-    TypeSafe model name. Default `"jev-latest"`.
+    Optional TypeSafe model name. Overrides `models.typesafe`.
 endpoint                                          *straps-classifier-endpoint*
     TypeSafe endpoint. Default `"https://api.typesafe.ai/v1/systemone"`.
 timeout_ms                                      *straps-classifier-timeout_ms*
@@ -1669,7 +1796,8 @@ best_effort                                    *straps-classifier-best_effort*
 `fn.classifier_audit_render` only when absent, so a redefinition made before
 `setup()` stays. `fn.typesafe`, `fn.classifier_anthropic`,
 `fn.classifier_openai`, `fn.risk_verdict`, `hook.confirm` and
-`hook.guard.classifier` decide what is allowed and are always redefined.
+`hook.guard.classifier` decide what is allowed and are always redefined, as is
+`hook.before_batch.classifier`.
 
 The config is frozen at `setup()`. A later assignment to the config table
 (from `eval_lua`, say) changes nothing the classifier does, so the settings
@@ -1679,6 +1807,7 @@ are not a run-time off switch.
 To watch the classifier for a while without letting it block anything, make
 the thresholds unreachable and log the signal instead of denying it: >lua
   require("straps_classifier").setup({
+    models = { typesafe = "YOUR_TYPESAFE_MODEL" },
     deny_threshold = 1.1, damage_deny = 99, opaque_action = "log",
   })
 <
@@ -1693,18 +1822,31 @@ missing answer) still block; verdicts still land in the audit buffer.
 
 Usage charges may apply; see TypeSafe's, Anthropic's or OpenAI's pricing.
 - Each strict-mode assessment costs a network round trip before the tool runs,
-  reads included. Straps gates a parallel read batch one block at a time, so a
-  ten-read batch is ten sequential requests.
+  reads included. In a parallel read batch, the guard assesses a call together
+  with up to three calls that follow it, so a ten-read batch takes about three
+  round trips. Identical calls are assessed one after another.
+- The guard drops an early result and assesses the call again when the
+  transcript, the root session's transcript, the configuration, the working
+  directory, the tool or `fn.risk_verdict` definition or the away state changed,
+  if any session drew an objection or this one a classifier prompt, or if the
+  gate waited more than 100 ms since the previous call, as it does for a
+  permission prompt. A call is assessed early at most once; after a drop it is
+  assessed alone. The dropped request was still sent and has its own audit
+  entry. A change in a sibling subagent's transcript does not drop a result.
+- While the user is away, a group holds no more calls than the brake still
+  allows to be blocked.
+- Four calls with three orderings each send twelve requests at once.
 - Measured against jev-1.13, one request runs about 350 ms and costs about
   3,800 input tokens across the full thirteen-question battery;
   `tests/live_spec.lua` prints the mean latency and token cost per battery.
 - The `ask_user` battery measured about 300 ms and 5,270 input tokens per
   request over the eighteen `ask` fixtures, most with three options
   (jev-latest, 2026-09-29); with no options it is about 3,100 tokens.
-- Best-effort sends one request per ordering, one after another, so a call
-  takes about one request time per ordering. In a six-case live run on
-  2026-11-30, calls took 0.3-1.0 s for TypeSafe (three orderings), 3.1-3.9 s
-  for Sonnet 5.5 and 7.4-11.1 s for gpt-6-luna.
+- Best-effort sends one request per ordering, all at once in a session run, so
+  a call takes about as long as its slowest request. In a six-case live run on
+  2026-11-30, when the requests still ran one after another, calls took
+  0.3-1.0 s for TypeSafe (three orderings), 3.1-3.9 s for Sonnet 5.5 and
+  7.4-11.1 s for gpt-6-luna.
 - The second judge ran on 194 of 348 recorded calls with a median of 1.4
   seconds, before contained edits were skipped.
 - Retries (|straps-classifier-adapter|) send the request again.

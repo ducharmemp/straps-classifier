@@ -109,6 +109,97 @@ local function strings(value, out)
   return out
 end
 
+M.OUTCOMES = {
+  returned = "returned without an error",
+  unchecked = "returned text; code did not check whether it succeeded",
+  failed = "returned an error or was refused; it may have had no effect",
+  pending = "no result yet; it has not finished",
+}
+
+local function paired_exits(state, buffer)
+  local exits, open, role, orphaned = {}, {}, nil, false
+  for _, block in ipairs(state.block_texts and state.block_texts(buffer) or {}) do
+    local attrs = type(block.attrs) == "table" and block.attrs or {}
+    if block.kind == "tool_result" then
+      if attrs.id and open[attrs.id] then
+        open[attrs.id], role = nil, "user"
+        exits[#exits + 1] = attrs.exit or 0
+      elseif attrs.id then
+        orphaned = true
+      end
+    else
+      if orphaned then role, orphaned = "user", false end
+      local calls = block.kind == "tool_use" and attrs.id and attrs.name
+      if calls or block.kind == "assistant" and block.content ~= "" then
+        if role ~= "assistant" then open, role = {}, "assistant" end
+        if calls then open[attrs.id] = true end
+      elseif block.kind == "user" and block.content ~= "" then
+        role = "user"
+      end
+    end
+  end
+  return exits
+end
+
+local REPORTS_EXIT = { bash = true, run_in_terminal = true, run_quickfix = true }
+local RAISES_FAILURE = { write_file = true, edit_file = true, patch_file = true, move_file = true, move_files = true,
+  delete_file = true, delete_files = true }
+local COMPACT_BROWSER = { buff_goto = true, buff_page = true, buff_act = true, buff_read = true }
+local BROWSER_FAILURES = { "^failed .-: ", "^cancelled before step %d", "^snapshot failed: ", "^page too large to snapshot ",
+  "^browser outcome uncertain: ", "^browser is %l+; retry$" }
+
+local function browser_failed(text)
+  for line in text:gmatch("[^\n]+") do
+    for _, pattern in ipairs(BROWSER_FAILURES) do
+      if line:find(pattern) then return true end
+    end
+  end
+  return false
+end
+
+local function is_default(name, buffer)
+  local registry = require("straps.registry")
+  local previous = registry.set_active_scope(buffer)
+  local ok, default = pcall(registry.is_default, "tool." .. name)
+  registry.set_active_scope(previous)
+  return ok and default == true
+end
+
+local function result_outcome(name, part, exit, buffer)
+  local text = type(part.content) == "string" and part.content or ""
+  local first = text:match("^[^\n]*")
+  local reports_exit = vim.startswith(first, "exit code: ")
+  if part.is_error or exit ~= 0 or reports_exit and first ~= "exit code: 0" then return M.OUTCOMES.failed end
+  if name == "bash" and vim.startswith(first, "bash: refusing ") then return M.OUTCOMES.failed end
+  if COMPACT_BROWSER[name] and browser_failed(text) then return M.OUTCOMES.failed end
+  local checked = RAISES_FAILURE[name] or REPORTS_EXIT[name] and reports_exit
+  return checked and is_default(name, buffer) and M.OUTCOMES.returned or M.OUTCOMES.unchecked
+end
+
+local function buffer_calls(state, buffer)
+  local ok, parsed = pcall(state.parse, buffer)
+  if not ok or type(parsed) ~= "table" then return {} end
+  local exits_ok, exits = pcall(paired_exits, state, buffer)
+  exits = exits_ok and exits or {}
+  local calls, open, results = {}, {}, 0
+  for _, message in ipairs(parsed.messages or {}) do
+    if message.role == "assistant" then open = {} end
+    for _, part in ipairs(type(message.content) == "table" and message.content or {}) do
+      if message.role == "assistant" and part.type == "tool_use" then
+        local call = { name = part.name, input = part.input, buffer = buffer, outcome = M.OUTCOMES.pending }
+        calls[#calls + 1] = call
+        open[part.id] = open[part.id] or {}
+        table.insert(open[part.id], call)
+      elseif part.type == "tool_result" then
+        results = results + 1
+        local call = table.remove(open[part.tool_use_id] or {}, 1)
+        if call then call.outcome = result_outcome(call.name, part, exits[results] or 0, buffer) end
+      end
+    end
+  end
+  return calls
+end
+
 local function earlier_calls(bufnr)
   local state, presence = require("straps.state"), require("straps_classifier.presence")
   local root, buffers = presence.root(bufnr), { bufnr }
@@ -117,12 +208,10 @@ local function earlier_calls(bufnr)
   end
   local calls = {}
   for _, buffer in ipairs(buffers) do
-    local ok, parsed = pcall(state.parse, buffer)
-    for _, message in ipairs(ok and type(parsed) == "table" and parsed.messages or {}) do
-      for _, part in ipairs(message.role == "assistant" and message.content or {}) do
-        if part.type == "tool_use" and type(part.input) == "table" and not READS[part.name] then
-          calls[#calls + 1] = { name = part.name, input = part.input, buffer = buffer, texts = strings(part.input, {}) }
-        end
+    for _, call in ipairs(buffer_calls(state, buffer)) do
+      if type(call.input) == "table" and not READS[call.name] then
+        call.texts = strings(call.input, {})
+        calls[#calls + 1] = call
       end
     end
   end
@@ -211,12 +300,17 @@ function M.collect(command, bufnr)
   local directory = command:match("^%s*cd%s+([%w_./~-]+)%s*&&") or "."
   local function absolute(word)
     local path = word:match("^[/~]") and word or (directory .. "/" .. word)
-    return vim.fs.normalize(path:match("^[/~]") and path or (vim.fn.getcwd() .. "/" .. path))
+    return vim.fs.normalize(path:match("^[/~]") and path or (vim.fn.getcwd() .. "/" .. path), { expand_env = false })
   end
   local links = M.links(paths, absolute)
   local calls = earlier_calls(bufnr)
-  local last = calls[#calls]
-  if last and last.buffer == bufnr and vim.tbl_contains(last.texts, command) then calls[#calls] = nil end
+  for index = #calls, 1, -1 do
+    local call = calls[index]
+    if call.buffer == bufnr and call.outcome == M.OUTCOMES.pending and vim.tbl_contains(call.texts, command) then
+      table.remove(calls, index)
+      break
+    end
+  end
   if #calls == 0 then return { links = links } end
   local files, seen = {}, {}
   for _, word in ipairs(paths) do
@@ -249,14 +343,16 @@ function M.collect(command, bufnr)
     end
     if related then
       local ok, encoded = pcall(vim.json.encode, call.input)
-      table.insert(found, 1, { tool = call.name, input = require("straps.state").utf8_cut(ok and encoded or "", CALL_BYTES) })
+      table.insert(found, 1, { tool = call.name, outcome = call.outcome,
+        input = require("straps.state").utf8_cut(ok and encoded or "", CALL_BYTES) })
     end
   end
   local recent = {}
   for index = #calls, 1, -1 do
     if calls[index].buffer == bufnr and #recent < RECENT_COUNT then
       local ok, encoded = pcall(vim.json.encode, calls[index].input)
-      table.insert(recent, 1, { tool = calls[index].name, input = require("straps.state").utf8_cut(ok and encoded or "", RECENT_BYTES) })
+      table.insert(recent, 1, { tool = calls[index].name, outcome = calls[index].outcome,
+        input = require("straps.state").utf8_cut(ok and encoded or "", RECENT_BYTES) })
     end
   end
   return { links = links, recent = #recent > 0 and recent or nil, files = #files > 0 and files or nil, calls = #found > 0 and found or nil }
@@ -486,7 +582,8 @@ end
 M.slice_ms = 20
 
 function M.file_facts(command, ctx)
-  local directory = command:match("^%s*cd%s+([%w_./~-]+)%s*&&") or "."
+  command = command:gsub('%${HOME}"?', "~"):gsub('%$HOME%f[^%w_]"?', "~")
+  local directory = command:match('^%s*cd%s+"?([%w_./~-]+)"?%s*&&') or "."
   local seen, out, budget = {}, {}, FACT_FILES
   local cwd = vim.fn.getcwd()
   local base = directory:match("^[/~]") and directory or (cwd .. "/" .. directory)
@@ -521,12 +618,12 @@ function M.file_facts(command, ctx)
     if not seen[word] and #out < FACT_ENTRIES and not word:find("^%-") and word ~= "/" and word ~= "~" and word ~= "."
       and word:find("%w") then
       seen[word] = true
-      local path = vim.fs.normalize(word:match("^[/~]") and word or (base .. "/" .. word))
+      local path = vim.fs.normalize(word:match("^[/~]") and word or (base .. "/" .. word), { expand_env = false })
       local paths = { path }
       if word:find("*", 1, true) then
         local folder = vim.fs.dirname(path:match("^[^*]*") .. "x")
         paths = not word:find("**", 1, true) and (vim.uv.fs_realpath(folder) == here or inside(folder))
-          and vim.fn.glob(vim.fs.normalize(word:match("^[/~]") and word or (pattern_base .. "/" .. word)), true, true) or {}
+          and vim.fn.glob(vim.fs.normalize(word:match("^[/~]") and word or (pattern_base .. "/" .. word), { expand_env = false }), true, true) or {}
       end
       local found = {}
       for _, each in ipairs(paths) do scan(each, found) end
@@ -561,7 +658,7 @@ function M.findings_files(bufnr)
     local name = type(item.bufnr) == "number" and item.bufnr > 0 and vim.api.nvim_buf_is_valid(item.bufnr)
       and vim.api.nvim_buf_get_name(item.bufnr) or item.filename
     if type(name) == "string" and name ~= "" then
-      local path = vim.uv.fs_realpath(name) or vim.fs.normalize(vim.fn.fnamemodify(name, ":p"))
+      local path = vim.uv.fs_realpath(name) or vim.fs.normalize(vim.fn.fnamemodify(name, ":p"), { expand_env = false })
       if not seen[path] then
         seen[path] = true
         local inside = path:sub(1, #cwd + 1) == cwd .. "/"

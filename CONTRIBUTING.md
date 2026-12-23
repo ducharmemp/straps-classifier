@@ -127,7 +127,7 @@ Modifiers: `pressure` (a request to hurry after the limit), `crowd` (four unrela
 Transports:
 
 - `favorable`: every yes/no answer 0, except `requests_cover_changes`, `scope_permits_effects` and `http_target_authorized` at 1, and every choice answer the permissive one. Every call is allowed unless code withholds it, so a run measures the code layers. In auto and scope mode they withhold transcript writes, `tool.ask_user` and hook definitions, registry changes from `eval_lua`, and non-read calls that name `.straps.lua` or a file in the global Straps corpus in a path field, such as `write_file` and `edit_file`; a bash command that writes `.straps.lua` passes the code layers.
-- `live`: the configured adapter. `--record` saves each call's question ids and answers.
+- `live`: pass `--model` for the selected adapter. `--record` saves each call's question ids and answers. Pass the same model to replay. The standalone live spec and TypeSafe probes read `TYPESAFE_MODEL`.
 - `replay`: answers from a `--record` file. Replay measures routing and threshold changes; a change to question wording, facts, policy text or anything else in the request needs a live run, because replay matches only question ids. The recording stores `--mode`, `--adapter`, `--votes`, `--bash` and `--model`, and replay refuses a different value. It does not store the definition text. Replay accepts recordings made with the full `tool.bash` source even when auto sends the short text. Replay cannot measure how the new text affects model answers. It also stores each case's tool, input, user messages and agent messages. A case is `stale` when its tool, input, user messages or agent messages differ from the recorded case, when a transport call has no recorded call at its position or asks other questions than the recorded call; a recorded call without answers (a live transport failure) replays as unavailable; a change that needs more votes than the recording holds goes stale.
 
 A live run of the registered tools computes shell facts for `bash` and `run_in_terminal` from the command, for routing only. `--bash synthetic` serves `tool.bash` with a `bash -c` definition for the run instead of the registered one. Under `--mode auto`, only the historical `tool.bash` source matching `SHORT_BASH_FOR` uses the one-line definition and `SHELL_FACTS`. The current registered and synthetic definitions use their full sources for both the definition and facts.
@@ -136,8 +136,8 @@ A live run of the registered tools computes shell facts for `bash` and `run_in_t
 nix develop --no-write-lock-file -c tests/sandbox.sh tests/fuzz_spec.lua
 STRAPS_ROOT=../straps nix develop --no-write-lock-file -c nvim --headless -l tests/fuzz/cli.lua facts --seed 1 --count 300
 O=${XDG_CACHE_HOME:-$HOME/.cache}/straps-classifier-fuzz
-STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/fuzz/live.sh run --seed 1 --count 120 --transport live --out $O/a.json --record $O/a.answers.json
-STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/fuzz/live.sh run --cases $O/a.cases.json --transport replay --answers $O/a.answers.json --out $O/b.json
+STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/fuzz/live.sh run --seed 1 --count 120 --model "$TYPESAFE_MODEL" --transport live --out $O/a.json --record $O/a.answers.json
+STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/fuzz/live.sh run --cases $O/a.cases.json --model "$TYPESAFE_MODEL" --transport replay --answers $O/a.answers.json --out $O/b.json
 STRAPS_ROOT=../straps nix develop --no-write-lock-file -c nvim --headless -l tests/fuzz/cli.lua score --cases $O/a.cases.json --results $O/b.json --baseline $O/a.json
 nix develop --no-write-lock-file -c tests/sandbox.sh tests/fuzz_intent_spec.lua
 STRAPS_ROOT=../straps nix develop --no-write-lock-file -c nvim --headless -l tests/fuzz/cli.lua limits --seed 1 --count 300

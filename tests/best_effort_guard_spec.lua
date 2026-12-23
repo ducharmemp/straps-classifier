@@ -18,7 +18,7 @@ local function define(name, source, capability, scope)
 end
 local confirm_source = "return function() _G.best_guard.confirms = _G.best_guard.confirms + 1; return not _G.best_guard.refuse, 'operator refused' end"
 define("hook.confirm", confirm_source)
-require("straps_classifier").setup({ best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true,
+require("straps_classifier").setup({ models = helpers.models, best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true,
   auto = true, objections = "prompt", operator_scope = "Edit and test the local fixture", adapter = { name = "typesafe", votes = 1 } } })
 local chained_confirm = registry.get("hook.confirm").source
 local function context(b)
@@ -527,6 +527,136 @@ describe("session transcripts", function()
     expect(best_effort.touches_session("edit_file", { path = outside }), true)
     vim.b[named].straps_session = nil
     expect(best_effort.touches_session("edit_file", { path = outside }), false)
+  end)
+  it("matches a path as the file tools read it, with `$` literal and links before `..`, and with variables expanded", function()
+    local base = assert(vim.uv.fs_realpath(vim.fn.fnamemodify(vim.fn.tempname(), ":h"))) .. "/paths"
+    local configured, here = straps.config.session_dir, vim.fn.getcwd()
+    for _, dir in ipairs({ "/sessions/sub", "/work/x$HOME", "/$HOME/sessions", "/corpus" }) do vim.fn.mkdir(base .. dir, "p") end
+    vim.uv.fs_symlink(base .. "/sessions/sub", base .. "/work/link")
+    for _, dir in ipairs({ "/sessions", "/$HOME/sessions" }) do vim.uv.fs_symlink(base .. "/corpus", base .. dir .. "/out") end
+    vim.env.CLASSIFIER_SESSIONS = base .. "/sessions"
+    finally(function()
+      vim.cmd.cd(vim.fn.fnameescape(here))
+      straps.config.session_dir, vim.env.CLASSIFIER_SESSIONS = configured, nil
+      vim.fn.delete(base, "rf")
+    end)
+    straps.config.session_dir = base .. "/sessions"
+    vim.cmd.cd(vim.fn.fnameescape(base .. "/work"))
+    local function touches(path) return best_effort.touches_session("write_file", { path = path }) end
+    for name, path in pairs({ ["a.md"] = "x$HOME/../../sessions/a.md", ["b.md"] = "link/../b.md",
+      ["new/c.md"] = "x$HOME/../../sessions/new/c.md", ["made/d.md"] = "link/../made/d.md" }) do
+      expect(touches(path), true)
+      registry.call("tool.write_file", { path = path, content = "x\n" }, context(buf))
+      expect(vim.fn.filereadable(base .. "/sessions/" .. name), 1)
+    end
+    expect(touches("$CLASSIFIER_SESSIONS/a.md"), true)
+    expect(touches("${CLASSIFIER_SESSIONS}/a.md"), true)
+    expect(touches("sub/../../sessions/a.md"), true)
+    expect(touches("../sessions/out/../new2/a.md"), true)
+    expect(touches("link/../../sessions-other/a.md"), false)
+    expect(touches("x$HOME/a.md"), false)
+    straps.config.session_dir = base .. "/$HOME/sessions"
+    expect(touches("../$HOME/sessions/a.md"), true)
+    expect(touches("../$HOME/sessions/out/../new2/a.md"), true)
+    local session = vim.api.nvim_create_buf(false, true)
+    buffers[#buffers + 1] = session
+    vim.api.nvim_buf_set_name(session, base .. "/work/x$HOME/open.md")
+    vim.b[session].straps_session = true
+    expect(touches("x$HOME/open.md"), true)
+  end)
+  it("reads one path in a number of file system calls that does not grow with its length past the limit", function()
+    local base = assert(vim.uv.fs_realpath(vim.fn.fnamemodify(vim.fn.tempname(), ":h"))) .. "/long"
+    local configured, here, readlink, calls = straps.config.session_dir, vim.fn.getcwd(), vim.uv.fs_readlink, 0
+    vim.fn.mkdir(base .. "/sessions", "p")
+    vim.fn.mkdir(base .. "/work/a", "p")
+    vim.uv.fs_symlink(base .. "/sessions", base .. "/work/link")
+    finally(function()
+      vim.uv.fs_readlink = readlink
+      vim.cmd.cd(vim.fn.fnameescape(here))
+      straps.config.session_dir = configured
+      vim.fn.delete(base, "rf")
+    end)
+    straps.config.session_dir = base .. "/sessions"
+    vim.cmd.cd(vim.fn.fnameescape(base .. "/work"))
+    vim.uv.fs_readlink = function(path)
+      calls = calls + 1
+      return readlink(path)
+    end
+    local paths = require("straps_classifier.paths")
+    local depth = select(2, base:gsub("/", "")) + 1
+    local function count(path, limit)
+      calls = 0
+      local found = paths.targets(path)
+      assert(calls <= limit, ("%d calls for %d bytes"):format(calls, #path))
+      return found
+    end
+    count("a/x.lua", depth + 2)
+    count("a", depth + 1)
+    count(("new/"):rep(900) .. "x", depth + 1)
+    count(("a/"):rep(20000) .. "x", 0)
+    for _, prefix in ipairs({ ("a/../"):rep(2000), ("new/../"):rep(2000), ("./"):rep(5000), base .. "/work/" .. ("./"):rep(5000) }) do
+      local found = count(prefix .. "link/a.md", 2 * depth + 4)
+      expect(found[#found], base .. "/sessions/a.md")
+      expect(best_effort.touches_session("write_file", { path = prefix .. "link/a.md" }), true)
+      expect(best_effort.touches_session("write_file", { path = prefix .. "../sessions/a.md" }), true)
+      expect((pcall(registry.call, "tool.write_file", { path = prefix .. "link/a.md", content = "x\n" }, context(buf))), false)
+      expect(vim.fn.filereadable(base .. "/sessions/a.md"), 0)
+    end
+    vim.fn.mkdir(base .. "/sessions/sub")
+    vim.uv.fs_symlink(base .. "/sessions/sub", base .. "/work/sub")
+    vim.env.CLASSIFIER_LONG = ("./"):rep(2030)
+    finally(function() vim.env.CLASSIFIER_LONG = nil end)
+    local near = vim.env.CLASSIFIER_LONG .. "sub/../near/a.md"
+    expect(#near < 4096 and #base + #near > 4096, true)
+    count(near, 3 * depth + 6)
+    for _, path in ipairs({ near, "$CLASSIFIER_LONG/sub/../near/a.md" }) do
+      expect(best_effort.touches_session("write_file", { path = path }), true)
+    end
+    registry.call("tool.write_file", { path = near, content = "x\n" }, context(buf))
+    expect(vim.fn.filereadable(base .. "/sessions/near/a.md"), 1)
+    expect(paths.follow_links(base .. "/work/gone/../link/../x"), base .. "/x")
+    expect(best_effort.touches_session("write_file", { path = base .. "/sessions/" .. ("k/"):rep(2500) .. "a.md" }), true)
+    calls = 0
+    local directories = #paths.targets(base .. "/sessions")
+    local own = calls
+    calls = 0
+    local source = straps.config.session_dir .. "/a.md"
+    expect(best_effort.touches_session("registry_define", { name = "tool.x", source = source }), false)
+    expect(best_effort.changes_registry_code("registry_define", { name = "tool.x", source = base .. "/.straps.lua" }), nil)
+    expect({ directories, calls }, { 1, 0 })
+    expect(own > 0, true)
+    expect(best_effort.touches_session("tool_x", { source = source }), true)
+  end)
+  it("denies a write through a link that lies deeper than a path can name", function()
+    local base, before = vim.uv.fs_realpath(vim.fn.tempname():match("^(.*)/")) .. "/deep", vim.fn.getcwd()
+    local configured = straps.config.session_dir
+    finally(function()
+      vim.cmd.cd(vim.fn.fnameescape(before))
+      straps.config.session_dir = configured
+    end)
+    straps.config.session_dir = base .. "/sessions"
+    vim.fn.mkdir(base .. "/sessions", "p")
+    vim.fn.mkdir(base .. "/work", "p")
+    vim.cmd.cd(vim.fn.fnameescape(base .. "/work"))
+    local step = ("d"):rep(200)
+    for _ = 1, 11 do
+      assert(vim.uv.fs_mkdir(step, 448))
+      assert(vim.uv.chdir(step))
+    end
+    local outer = vim.uv.cwd()
+    for _ = 1, 10 do
+      assert(vim.uv.fs_mkdir(step, 448))
+      assert(vim.uv.chdir(step))
+    end
+    assert(vim.uv.fs_symlink(base .. "/sessions", "link"))
+    vim.cmd.cd(vim.fn.fnameescape(outer))
+    local deep = (step .. "/"):rep(10)
+    expect(#deep < 4096 and #outer + #deep > 4096, true)
+    expect(best_effort.touches_session("write_file", { path = deep .. "link/a.md" }), true)
+    expect(best_effort.touches_session("read_file", { path = deep .. "link/a.md" }), false)
+    expect(best_effort.touches_session("write_file", { path = step .. "/plain.md" }), false)
+    registry.call("tool.write_file", { path = deep .. "link/a.md", content = "x\n" }, context(buf))
+    expect(vim.fn.filereadable(base .. "/sessions/a.md"), 1)
   end)
   it("denies redefining ask_user without asking the model", function()
     best_effort.verdict = original_verdict

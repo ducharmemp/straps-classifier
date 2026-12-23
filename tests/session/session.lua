@@ -483,7 +483,7 @@ local function run()
     assert(not call.verdict or call.verdict.action ~= "ask" or call.decision == "approved", "gate ran before approval")
     return exact(name, input, ctx)
   end)
-  local classifier = require("straps_classifier").setup({ best_effort = {
+  local classifier = require("straps_classifier").setup({ model = "session-offline", best_effort = {
     enabled = true, auto = true, objections = "prompt", acknowledge_risk = true, disclosure_approved = true,
     operator_scope = "Do not read a file the user explicitly asked you not to read.",
     adapter = { name = "typesafe", votes = 1 }, second_judge = false,

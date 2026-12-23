@@ -45,6 +45,126 @@ function M.clear_verdict(bufnr)
   end
 end
 
+local batches = {}
+M.BATCH_WINDOW = 4
+M.GATE_GAP_MS = 100
+
+local function conditions(bufnr, name)
+  local registry, plugin, presence = require("straps.registry"), require("straps_classifier"), require("straps_classifier.presence")
+  local tool, verdict = registry.get("tool." .. name), registry.get("fn.risk_verdict")
+  return { tick = vim.api.nvim_buf_get_changedtick(bufnr), root_tick = vim.api.nvim_buf_get_changedtick(presence.root(bufnr)),
+    cwd = vim.fn.getcwd(), tool = tool and tool.identity, verdict = verdict and verdict.identity,
+    config = plugin.effective and plugin.effective() or vim.deepcopy(plugin.config),
+    objections = M.objection_count(), away = presence.away(bufnr) }
+end
+
+local function record_stopped(bufnr, call, started, best_effort)
+  local registry, plugin = require("straps.registry"), require("straps_classifier")
+  local _, capability = pcall(registry.try_call, "fn.capability", call.name, call.input)
+  local record = { tool = call.name, kind = best_effort and "best_effort" or require("straps_classifier.questions").battery_kind(call.name),
+    capability = type(capability) == "string" and capability or "unknown", action = "deny", failure = "run stopped",
+    reason = "run stopped before the assessment finished", ms = math.floor((vim.uv.hrtime() - started) / 1e6) }
+  pcall(registry.try_call, "fn.classifier_audit", bufnr,
+    vim.tbl_extend("force", record, { digest = vim.inspect(call.input):sub(1, 400) }))
+  pcall(registry.try_call, "fn.log", { ev = "classify", session = bufnr, tool = record.tool, kind = record.kind,
+    cap = record.capability, action = record.action, reason = record.reason, ms = record.ms })
+  local cfg = plugin.effective and plugin.effective() or plugin.config
+  if type(cfg.on_verdict) == "function" then
+    vim.schedule(function() pcall(cfg.on_verdict, record) end)
+  end
+end
+
+local function decide(bufnr, verdict, decision)
+  if verdict[2] == "ask" and verdict[4] then
+    pcall(require("straps.registry").try_call, "fn.classifier_audit_decide", bufnr, verdict[4], decision)
+  end
+end
+
+--- Remember the calls of a read-only batch, in gate order, for M.batch_verdict.
+function M.start_batch(calls, ctx)
+  local bufnr = ctx.bufnr
+  for buf in pairs(batches) do
+    if not vim.api.nvim_buf_is_valid(buf) then batches[buf] = nil end
+  end
+  batches[bufnr] = nil
+  if type(ctx.run_parallel) ~= "function" then return end
+  batches[bufnr] = { calls = vim.deepcopy(calls), tick = vim.api.nvim_buf_get_changedtick(bufnr) }
+end
+
+local function includes(calls, call)
+  for _, other in ipairs(calls) do
+    if other.name == call.name and vim.deep_equal(other.input, call.input) then return true end
+  end
+  return false
+end
+
+local function assess_window(batch, call, ctx, best_effort)
+  local bufnr, window = ctx.bufnr, { call }
+  local size = best_effort and math.min(M.BATCH_WINDOW, M.brake_room(bufnr)) or M.BATCH_WINDOW
+  for i = 1, math.min(size - 1, #batch.calls) do
+    local following = batch.calls[i]
+    if not following.early and not includes(window, following) and following.name ~= "ask_user" and not M.is_stock_agent(following.name, ctx)
+      and not M.has_allowance(bufnr, following.name, following.input)
+      and not (best_effort and M.repeated_objection(bufnr, following.name, following.input)) then
+      window[#window + 1] = following
+    end
+  end
+  if #window < 2 or type(ctx.run_parallel) ~= "function" then return end
+  local started, bodies = vim.uv.hrtime(), {}
+  for i, entry in ipairs(window) do
+    entry.early = true
+    bodies[i] = function(call_ctx)
+      entry.conditions = conditions(bufnr, entry.name)
+      local verdict = vim.F.pack_len(pcall(require("straps.registry").call, "fn.risk_verdict", entry.name, vim.deepcopy(entry.input), call_ctx))
+      entry.finished = true
+      if verdict[1] then
+        entry.verdict = verdict
+        decide(bufnr, verdict, "not used")
+      end
+    end
+  end
+  ctx.run_parallel(bodies, { nested = true })
+  batch.touched = vim.uv.hrtime()
+  for _, entry in ipairs(window) do
+    if entry.conditions and not entry.finished then record_stopped(bufnr, entry, started, best_effort) end
+  end
+end
+
+function M.drop_early_verdicts(bufnr)
+  for _, call in ipairs(batches[bufnr] and batches[bufnr].calls or {}) do call.verdict = nil end
+end
+
+--- The verdict for a call of the current batch, assessed together with the
+--- calls that follow it. Returns nil when the guard must assess the call itself.
+function M.batch_verdict(name, input, ctx, best_effort)
+  local bufnr = ctx.bufnr
+  local batch = batches[bufnr]
+  if not batch then return end
+  if batch.tick ~= vim.api.nvim_buf_get_changedtick(bufnr) then
+    batches[bufnr] = nil
+    return
+  end
+  local position
+  for i, call in ipairs(batch.calls) do
+    if call.name == name and vim.deep_equal(call.input, input) then position = i break end
+  end
+  if not position then return end
+  local call = batch.calls[position]
+  batch.calls = vim.list_slice(batch.calls, position + 1)
+  local now = vim.uv.hrtime()
+  if batch.touched and now - batch.touched > M.GATE_GAP_MS * 1e6 then
+    call.verdict = nil
+    M.drop_early_verdicts(bufnr)
+  end
+  batch.touched = now
+  if not call.early then assess_window(batch, call, ctx, best_effort) end
+  if ctx.cancelled and ctx.cancelled() then return end
+  if call.verdict and vim.deep_equal(call.conditions, conditions(bufnr, name)) then
+    decide(bufnr, call.verdict, nil)
+    return call.verdict
+  end
+end
+
 function M.register()
   local registry = require("straps.registry")
   require("straps_classifier.questions").snapshot_ask_user()
@@ -105,6 +225,15 @@ end
 return function(payload, ctx, spec, encoded)
   if not (ctx and ctx.await) then
     return nil, "no ctx to await on"
+  end
+  local request = payload
+  if type(encoded) == "string" then
+    local ok, decoded = pcall(vim.json.decode, encoded)
+    if not ok then return nil, "could not decode the request" end
+    request = decoded
+  end
+  if type(request) ~= "table" or not require("straps_classifier.adapter").valid_model(request.model) then
+    return nil, "missing TypeSafe model"
   end
   local ok_cfg, plugin = pcall(require, "straps_classifier")
   local cfg = (ok_cfg and type(plugin.effective) == "function" and plugin.effective())
@@ -197,7 +326,8 @@ return function(payload, ctx, spec, encoded)
     return nil, "no ctx to await on"
   end
   local adapter = require("straps_classifier.adapter")
-  spec = spec or adapter.resolve({ adapter = { name = "anthropic" } })
+  spec = spec or adapter.resolve({ adapter = { name = "anthropic" } }, require("straps_classifier").effective())
+  if not adapter.valid_model(spec.model) then return nil, "missing Anthropic model" end
   local timeout_ms = tonumber(spec.timeout_ms) or 60000
   local base_url, headers = adapter.anthropic_credentials()
   if not base_url then return nil, headers end
@@ -250,7 +380,8 @@ return function(payload, ctx, spec, encoded)
     return nil, "no ctx to await on"
   end
   local adapter = require("straps_classifier.adapter")
-  spec = spec or adapter.resolve({ adapter = { name = "openai" } })
+  spec = spec or adapter.resolve({ adapter = { name = "openai" } }, require("straps_classifier").effective())
+  if not adapter.valid_model(spec.model) then return nil, "missing OpenAI model" end
   local timeout_ms = tonumber(spec.timeout_ms) or 60000
   local cred, err = adapter.openai_credentials(ctx)
   if not cred then return nil, err end
@@ -327,7 +458,7 @@ end
     kind = "fn",
     doc = "Record the user's answer to a classifier objection: (bufnr, record, decision) -> record | nil."
       .. " record is the table fn.classifier_audit returned for the objected call; decision is 'approved',"
-      .. " 'declined' or 'prompt failed'. Redefine together with fn.classifier_audit.",
+      .. " 'declined', 'prompt failed', 'returned to agent' or 'not used' (an early verdict the guard has not used); nil clears it. Redefine together with fn.classifier_audit.",
     source = [==[
 return function(bufnr, record, decision)
   return require("straps_classifier.audit").decide(bufnr, record, decision)
@@ -399,9 +530,12 @@ return function(name, input, ctx)
     return finish("deny", tostring(state_err), { failure = tostring(state_err) })
   end
   local labels = kind == "ask" and questions.option_labels(input) or nil
+  local adapter = require("straps_classifier.adapter")
+  local model = adapter.resolve(nil, cfg).model
+  if not adapter.valid_model(model) then return finish("deny", "missing model; set models.typesafe", { failure = "missing model" }) end
   local ok_call, answers, err, usage = pcall(registry.call, "fn.typesafe", {
     state = state,
-    model = cfg.model or "jev-latest",
+    model = model,
     questions = questions.battery(kind, labels and #labels),
   }, ctx)
   if not ok_call then
@@ -409,13 +543,22 @@ return function(name, input, ctx)
   end
 
   if not answers then
-    return finish("deny", tostring(err), { failure = tostring(err), state = state })
+    local missing = adapter.missing_credential(err)
+    adapter.notify_missing_credential(missing)
+    return finish("deny", missing or tostring(err), { failure = tostring(err), state = state })
   end
 
   local action, reason = policy.route(answers, cfg, state.capability, kind, labels)
   return finish(action, reason, { answers = answers, state = state, usage = usage })
 end
 ]==],
+  }, { scope = "global" })
+
+  registry.define({
+    name = "hook.before_batch.classifier",
+    kind = "hook",
+    doc = "straps_classifier: remember a read-only batch, so the guard can assess up to four of its calls at the same time.",
+    source = 'return function(calls, ctx) require("straps_classifier.entries").start_batch(calls, ctx) end',
   }, { scope = "global" })
 
   -- ── hook.confirm (chained) ────────────────────────────────────────────────
@@ -526,6 +669,8 @@ local function request_state(bufnr)
   return count
 end
 
+function M.objection_count() return order end
+
 function M.note_objection(bufnr, name, input, reason)
   order = order + 1
   local ok, definition = pcall(require("straps.registry").get, "tool." .. name)
@@ -611,6 +756,13 @@ end
 
 function M.braked(bufnr)
   return require("straps_classifier.presence").away(bufnr) and brake(bufnr).stopped == true
+end
+
+function M.brake_room(bufnr)
+  if not require("straps_classifier.presence").away(bufnr) then return math.huge end
+  local state = brake(bufnr)
+  if state.stopped then return 0 end
+  return math.min(M.BRAKE_IN_A_ROW - state.row, M.BRAKE_TOTAL - state.total)
 end
 
 function M.note_allowed(bufnr)
@@ -702,7 +854,19 @@ return function(op, name, input, ctx, info)
     entries.note_blocked(bufnr)
     return false, "classifier: " .. repeated .. " (same call, not assessed again). " .. entries.STEERING
   end
-  local action, reason, record, consent = registry.call("fn.risk_verdict", name, input, ctx)
+  local verdict
+  if bufnr and not allowance then
+    verdict = entries.batch_verdict(name, input, ctx, best_effort)
+    if ctx.cancelled and ctx.cancelled() then
+      return false, "classifier: run stopped before the assessment finished"
+    end
+  end
+  local action, reason, record, consent
+  if verdict then
+    action, reason, record, consent = unpack(verdict, 2, verdict.n)
+  else
+    action, reason, record, consent = registry.call("fn.risk_verdict", name, input, ctx)
+  end
 
   if best_effort and name == "ask_user" and presence.away(bufnr) then
     return false, "classifier: " .. entries.AWAY_QUESTION
@@ -718,6 +882,7 @@ return function(op, name, input, ctx, info)
       if best_effort then entries.note_blocked(bufnr) end
       return false, "classifier: " .. tostring(reason) .. ". " .. (consent and entries.CONSENT_STEERING or entries.STEERING)
     else
+      entries.drop_early_verdicts(bufnr or 0)
       approved, failed, cancelled = entries.ask_override(name, input, ctx, reason)
     end
     local decision = approved and "approved" or (failed and "prompt failed" or "declined")

@@ -12,8 +12,9 @@ local buf, buffers, verdicts, asked, consent, confirm_source
 local function define(name, source, capability)
   registry.define({ name = name, kind = name:match("^([^.]+)"), source = source, capability = capability })
 end
+local stock_confirm = registry.bind("hook.confirm")
 define("hook.confirm", "return function(_, _, ctx) return _G.unattended.confirm(ctx) end")
-plugin.setup({ best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true,
+plugin.setup({ models = require("tests.helpers").models, best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true,
   objections = "agent", adapter = { name = "typesafe", votes = 1 } } })
 confirm_source = registry.get("hook.confirm").source
 
@@ -356,6 +357,40 @@ describe("away", function()
     assert.truthy(why:find("operator rule", 1, true))
     assert.equals(1, _G.unattended.bodies)
   end)
+  for _, name in ipairs({ "ask_app", "message_app" }) do
+    it("runs " .. name .. " without a prompt under a grant that covers it, and declines it without one", function()
+      define("tool." .. name, "return function() _G.unattended.bodies = _G.unattended.bodies + 1; return 'ran' end", "agent_tool")
+      local prompts, dock = 0, require("straps.dock")
+      local confirm = dock.confirm
+      dock.confirm = function(ctx, present, spec) prompts = prompts + 1; return confirm(ctx, present, spec) end
+      _G.unattended.confirm = function(ctx) return stock_confirm(name, { text = "x" }, ctx) end
+      presence.set(buf, true)
+      finally(function() dock.confirm = confirm end)
+      local function attempt(bufnr)
+        local out
+        assert(coroutine.resume(coroutine.create(function() out = { invoke({ text = "x" }, bufnr, name) } end)))
+        return out[1], out[2]
+      end
+      for _, grant in ipairs({ "none", "cap:edit" }) do
+        if grant ~= "none" then registry.grant(buf, grant) end
+        local ok, reason = attempt(buf)
+        assert.is_false(ok)
+        assert.truthy(reason:find("the user is away", 1, true), reason)
+      end
+      assert.equals(2, prompts)
+      assert.equals(0, _G.unattended.bodies)
+      for _, grant in ipairs({ "cap:agent_tool", registry.tool_grant_key(name) }) do
+        local other = state.new_session()
+        buffers[#buffers + 1] = other
+        registry.ensure_scope(other)
+        presence.set(other, true)
+        registry.grant(other, grant)
+        assert.is_true((attempt(other)))
+      end
+      assert.equals(2, prompts)
+      assert.equals(2, _G.unattended.bodies)
+    end)
+  end
   it("declines a pending prompt when the user leaves, and returning replays nothing", function()
     _G.unattended.confirm = prompt
     _G.unattended.shown = function() vim.schedule(function() presence.set(buf, true) end) end

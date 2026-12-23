@@ -2,7 +2,7 @@ local M = {}
 
 M.config = {
   best_effort = false,
-  model = "jev-latest",
+  models = {},
   endpoint = "https://api.typesafe.ai/v1/systemone",
   timeout_ms = 8000,
   retry = 1,
@@ -55,6 +55,9 @@ local DEFAULT_AUDIT_LIMIT = M.config.audit_limit
 function M.setup(opts)
   assert(opts == nil or type(opts) == "table", "straps_classifier: setup options must be a table")
   opts = vim.deepcopy(opts or {})
+  local adapter = require("straps_classifier.adapter")
+  if opts.models ~= nil then adapter.validate_models(opts.models) end
+  assert(opts.model == nil or adapter.valid_model(opts.model), "straps_classifier: model must be a model ID; the classifier does not support 'session'")
   assert(opts.contextual == nil or opts.contextual == false,
     "straps_classifier: contextual mode was removed; delete the contextual option, and strict mode applies unless best_effort is set (:help straps-classifier-modes)")
   opts.contextual = nil
@@ -79,7 +82,7 @@ function M.setup(opts)
       return M
     end
   end
-  local optional = { cutoffs = "table", ask_cutoffs = "table", ask_deny_threshold = "number", on_verdict = "function" }
+  local optional = { model = "string", cutoffs = "table", ask_cutoffs = "table", ask_deny_threshold = "number", on_verdict = "function" }
   optional.best_effort = best_enabled and "table" or "boolean"
   for key, value in pairs(opts) do
     local expected = optional[key] or (M.config[key] ~= nil and type(M.config[key]))
@@ -181,7 +184,8 @@ end
 --- statusline or a quick :lua check.
 function M.status()
   local cfg = M.effective()
-  local adapter = type(cfg.best_effort) == "table" and require("straps_classifier.adapter").resolve(cfg.best_effort, cfg) or nil
+  local options = type(cfg.best_effort) == "table" and cfg.best_effort or nil
+  local adapter = require("straps_classifier.adapter").resolve(options, cfg)
   local key_ok, key_err
   if adapter and adapter.name == "anthropic" then
     local base_url, err = require("straps_classifier.adapter").anthropic_credentials()
@@ -201,11 +205,11 @@ function M.status()
     setup_ran = M.setup_ran == true,
     installed = M.installed,
     install_error = M.install_error,
-    adapter = adapter and adapter.name or "typesafe",
-    model = adapter and adapter.model or cfg.model,
+    adapter = adapter.name,
+    model = adapter.model,
     api_key = key_ok,
     api_key_error = not key_ok and tostring(key_err) or nil,
-    second_judge = adapter and require("straps_classifier.second_judge").status(cfg.best_effort, cfg) or nil,
+    second_judge = options and require("straps_classifier.second_judge").status(options, cfg) or nil,
   }
 end
 
@@ -222,7 +226,11 @@ function M.status_report()
     lines[#lines + 1] = "error:     " .. s.install_error .. "; tool calls are NOT classified"
     level = vim.log.levels.ERROR
   end
-  lines[#lines + 1] = "adapter:   " .. tostring(s.adapter) .. " (" .. tostring(s.model) .. ")"
+  lines[#lines + 1] = "adapter:   " .. s.adapter .. " (" .. (s.model or "missing model") .. ")"
+  if not s.model then
+    lines[#lines + 1] = "Set models." .. s.adapter .. "; calls requiring an assessment are denied"
+    level = math.max(level, vim.log.levels.WARN)
+  end
   if s.api_key then
     lines[#lines + 1] = "api key:   resolves"
   else
@@ -230,7 +238,10 @@ function M.status_report()
     level = math.max(level, vim.log.levels.WARN)
   end
   local judge = s.second_judge
-  if judge then
+  if judge and not judge.model then
+    lines[#lines + 1] = "2nd judge: " .. judge.error .. "; risky calls are denied"
+    level = math.max(level, vim.log.levels.WARN)
+  elseif judge then
     lines[#lines + 1] = "2nd judge: " .. judge.name .. " (" .. judge.model .. ")" .. (judge.api_key and "" or "; NO LOGIN: risky calls are denied. "
       .. "Log in with :StrapsLogin " .. judge.name .. " or set best_effort.second_judge = false")
     if not judge.api_key then level = math.max(level, vim.log.levels.WARN) end

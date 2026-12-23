@@ -108,7 +108,7 @@ it('health reports missing setup and key without installing guards', function()
   finally(function() vim.health, plugin.status, package.loaded['straps_classifier.audit'] = health, status, audit end)
   local reports = {}
   vim.health = setmetatable({}, { __index = function(_, key) return function(msg) reports[#reports + 1] = key .. ':' .. msg end end })
-  plugin.status = function() return { setup_ran = false, installed = false, api_key = false, api_key_error = 'missing' } end
+  plugin.status = function() return { adapter = 'typesafe', setup_ran = false, installed = false, api_key = false, api_key_error = 'missing' } end
   package.loaded['straps_classifier.audit'] = { counts = function() return { allow = 0, deny = 0 }, {} end }
   require('straps_classifier.health').check()
   assert.is_truthy(table.concat(reports):find('error:setup() has not run', 1, true))

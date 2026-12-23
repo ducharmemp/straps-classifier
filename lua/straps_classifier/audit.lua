@@ -119,6 +119,7 @@ end
 
 --- Counts for :checkhealth: allows, asks with the user's answers, denies, and
 --- deny failures by cause. Any action other than ask or deny counts as an allow.
+--- An ask the guard did not use counts as nothing.
 function M.counts()
   local total = { allow = 0, ask = 0, deny = 0, approved = 0, declined = 0, prompt_failed = 0, returned_to_agent = 0 }
   local causes = {}
@@ -130,7 +131,7 @@ function M.counts()
           causes[e.failure] = (causes[e.failure] or 0) + 1
         end
       elseif e.action == "ask" then
-        total.ask = total.ask + 1
+        if e.decision ~= "not used" then total.ask = total.ask + 1 end
         local key = e.decision and e.decision:gsub(" ", "_")
         if key and total[key] then
           total[key] = total[key] + 1

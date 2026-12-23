@@ -15,7 +15,8 @@ function M.check()
   end
 
   health.start("straps_classifier: api key")
-  health.info("adapter: " .. tostring(s.adapter) .. " (" .. tostring(s.model) .. ")")
+  health.info("adapter: " .. s.adapter .. " (" .. (s.model or "missing model") .. ")")
+  if not s.model then health.warn("Set models." .. s.adapter .. "; calls requiring an assessment are denied") end
   if s.api_key then
     local resolves = { anthropic = "straps Anthropic provider key resolves", openai = "straps OpenAI provider key resolves" }
     health.ok(resolves[s.adapter] or "fn.typesafe_api_key resolves")
@@ -23,8 +24,11 @@ function M.check()
     health.warn("no key; every classified tool call is denied: " .. tostring(s.api_key_error))
   end
   local judge = s.second_judge
-  if judge and judge.api_key then health.ok("second judge: " .. judge.name .. " (" .. judge.model .. ")") end
-  if judge and not judge.api_key then
+  if judge and not judge.model then
+    health.warn("second judge: " .. judge.error .. "; risky calls are denied")
+  elseif judge and judge.api_key then
+    health.ok("second judge: " .. judge.name .. " (" .. judge.model .. ")")
+  elseif judge then
     health.warn("second judge: no " .. judge.name .. " login; risky calls are denied. Log in with :StrapsLogin " .. judge.name
       .. " or set best_effort.second_judge = false")
   end

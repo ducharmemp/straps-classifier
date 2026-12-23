@@ -1,4 +1,5 @@
 local M = {}
+M.models = { typesafe = "offline-typesafe", anthropic = "offline-anthropic", openai = "offline-openai" }
 
 M.root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
 M.straps_root = vim.env.STRAPS_ROOT and vim.fn.fnamemodify(vim.env.STRAPS_ROOT, ":p"):gsub("/$", "") or nil
@@ -62,8 +63,9 @@ end
 
 function M.measured_bash()
   local entry = require("straps.registry").get("tool.bash")
-  entry.source = entry.source:gsub('require%("straps%.executable"%)%("bash", vim%.fn%.getcwd%(%-1, %-1%)%)', '"bash"')
-    :gsub('  elseif capped and %(res%.signal.-res%.signal %.%. "%)"\n', '')
+  local file = assert(io.open(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)) .. "/fixtures/measured_bash.lua", "rb"))
+  entry.source = file:read("*a")
+  file:close()
   return entry
 end
 

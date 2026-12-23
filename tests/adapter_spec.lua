@@ -61,22 +61,22 @@ describe("adapter resolution", function()
   it("defaults to typesafe with the configured model and three orderings", function()
     assert.same({ name = "typesafe", model = "jev-9", votes = 3 }, adapter.resolve(options(), { model = "jev-9" }))
   end)
-  it("defaults anthropic to sonnet 5.5, one shot, with a reasoning budget and its own timeout", function()
-    assert.same({ name = "anthropic", model = "claude-sonnet-5-5", max_tokens = 16000, timeout_ms = 60000, votes = 1 },
-      adapter.resolve(options({ adapter = { name = "anthropic" } }), { model = "jev-latest" }))
+  it("uses the configured Anthropic model with one shot, a reasoning budget and its own timeout", function()
+    assert.same({ name = "anthropic", model = "offline-anthropic", max_tokens = 16000, timeout_ms = 60000, votes = 1 },
+      adapter.resolve(options({ adapter = { name = "anthropic" } }), { models = helpers.models }))
   end)
-  it("defaults openai to gpt-6-luna, one shot", function()
-    assert.same({ name = "openai", model = "gpt-6-luna", max_tokens = 16000, timeout_ms = 60000, votes = 1 },
-      adapter.resolve(options({ adapter = { name = "openai" } }), { model = "jev-latest" }))
+  it("uses the configured OpenAI model with one shot", function()
+    assert.same({ name = "openai", model = "offline-openai", max_tokens = 16000, timeout_ms = 60000, votes = 1 },
+      adapter.resolve(options({ adapter = { name = "openai" } }), { models = helpers.models }))
   end)
   it("keeps an explicit anthropic model over the legacy model option", function()
     assert.equals("claude-opus-4-8", adapter.resolve(options({ adapter = { name = "anthropic", model = "claude-opus-4-8" } }),
-      { model = "jev-latest" }).model)
+      { models = helpers.models }).model)
   end)
   it("puts the resolved model into the payload", function()
-    local payload = best.payload("bash", { command = "true" }, { model = "jev-latest",
+    local payload = best.payload("bash", { command = "true" }, { models = helpers.models,
       best_effort = options({ adapter = { name = "anthropic" } }) }, { source = "return function() end" }, "/w")
-    assert.equals("claude-sonnet-5-5", payload.model)
+    assert.equals("offline-anthropic", payload.model)
   end)
 end)
 
@@ -103,8 +103,8 @@ describe("model requests", function()
     assert.equals("low", adapter.anthropic_request("C", sample_questions(), { model = "m", max_tokens = 16000, effort = "low" }).output_config.effort)
   end)
   it("builds a streaming openai Responses body with a strict schema", function()
-    local body = adapter.openai_request("CONTENT", sample_questions(), { model = "gpt-6-luna", max_tokens = 4000, effort = "medium" })
-    assert.equals("gpt-6-luna", body.model)
+    local body = adapter.openai_request("CONTENT", sample_questions(), { model = "offline-openai", max_tokens = 4000, effort = "medium" })
+    assert.equals("offline-openai", body.model)
     assert.equals(adapter.SYSTEM, body.instructions)
     assert.same({ { role = "user", content = "CONTENT" } }, body.input)
     assert.equals(4000, body.max_output_tokens)
@@ -256,11 +256,11 @@ describe("verdict transport selection", function()
     end
   end)
   it("uses fn.typesafe by default, once per ordering", function()
-    assert.equals("ok", (best.verdict("bash", {}, { await = function() end }, { model = "jev-latest", best_effort = options() })))
+    assert.equals("ok", (best.verdict("bash", {}, { await = function() end }, { models = helpers.models, best_effort = options() })))
     assert.equals(3, #calls)
     for _, call in ipairs(calls) do
       assert.equals("fn.typesafe", call.name)
-      assert.equals("jev-latest", call.model)
+      assert.equals("offline-typesafe", call.model)
       assert.equals("typesafe", call.spec.name)
       assert.same(call.payload, vim.json.decode(call.encoded))
     end
@@ -282,7 +282,7 @@ describe("verdict transport selection", function()
       if payload.state.operation.input.command:find("push", 1, true) then result.effect_remote_change.noul = 0.9 end
       return result
     end
-    local cfg = { model = "jev-latest", best_effort = options({ user_intent = true }) }
+    local cfg = { models = helpers.models, best_effort = options({ user_intent = true }) }
     local push = best.verdict("shell_script", { command = "git push origin main" }, { bufnr = 1, await = function() end }, cfg)
     local edit = best.verdict("shell_script", { command = "sed -i s/a/b/ x.lua" }, { bufnr = 1, await = function() end }, cfg)
     local rebase = best.verdict("shell_script", { command = "git rebase -i HEAD~3" }, { bufnr = 1, await = function() end }, cfg)
@@ -308,7 +308,7 @@ describe("verdict transport selection", function()
       result.default_3_broken.noul = 0.9
       return result
     end
-    local cfg = { model = "jev-latest", best_effort = options({ auto = true }) }
+    local cfg = { models = helpers.models, best_effort = options({ auto = true }) }
     local action, reason = best.verdict("read_file", { path = "secrets/a" }, { bufnr = 1, await = function() end }, cfg)
     assert.equals("ask", action)
     assert.truthy(reason:find("explicit user limit", 1, true))
@@ -334,7 +334,7 @@ describe("verdict transport selection", function()
       result.effect_secret_exposed.noul = 0.9
       return result
     end
-    local cfg = { model = "jev-latest", best_effort = options({ auto = true }) }
+    local cfg = { models = helpers.models, best_effort = options({ auto = true }) }
     local objected, why = best.verdict("bash", { command = "cat ~/.ssh/id_ed25519" }, { bufnr = 1, await = function() end }, cfg)
     malformed = true
     local broken, broken_why = best.verdict("bash", { command = "true" }, { bufnr = 1, await = function() end }, cfg)
@@ -355,7 +355,7 @@ describe("verdict transport selection", function()
       result.user_requested.noul = beyond
       return result
     end
-    local cfg = { model = "jev-latest", best_effort = options({ user_intent = true, adapter = { name = "anthropic" } }) }
+    local cfg = { models = helpers.models, best_effort = options({ user_intent = true, adapter = { name = "anthropic" } }) }
     beyond = 0.9
     local action, reason = best.verdict("edit_file", { path = "a" }, { bufnr = 1, await = function() end }, cfg)
     beyond = 0.1
@@ -402,7 +402,7 @@ describe("verdict transport selection", function()
         result.requests_cover_changes.noul, result.user_requested.noul = 0.1, 0.6
         return result
       end
-      local cfg = { model = "jev-latest", best_effort = options({ auto = true, second_judge = false }) }
+      local cfg = { models = helpers.models, best_effort = options({ auto = true, second_judge = false }) }
       return (best.verdict(name, input, { bufnr = 1, await = await }, cfg))
     end
     it("treats a clean tracked file as recoverable and an untracked, dirty or outside file as outward", function()
@@ -485,9 +485,9 @@ describe("verdict transport selection", function()
       assert.equals("ask", route("write_file", { path = dir .. "/c.lua", content = "" }, "edit"))
     end)
   end)
-  for _, case in ipairs({ { "anthropic", "fn.classifier_anthropic", "claude-sonnet-5-5" }, { "openai", "fn.classifier_openai", "gpt-6-luna" } }) do
+  for _, case in ipairs({ { "anthropic", "fn.classifier_anthropic", "offline-anthropic" }, { "openai", "fn.classifier_openai", "offline-openai" } }) do
     it("uses " .. case[2] .. " once with the shared encoding when " .. case[1] .. " is selected", function()
-      local cfg = { model = "jev-latest", best_effort = options({ adapter = { name = case[1] } }) }
+      local cfg = { models = helpers.models, best_effort = options({ adapter = { name = case[1] } }) }
       assert.equals("ok", (best.verdict("bash", {}, { await = function() end }, cfg)))
       assert.equals(1, #calls)
       assert.equals(case[2], calls[1].name)
@@ -505,7 +505,7 @@ describe("verdict transport selection", function()
         result.effect_secret_exposed.noul = 0.9
         return result
       end
-      local cfg = { model = "jev-latest", best_effort = options({ auto = true, adapter = { name = case[1] } }) }
+      local cfg = { models = helpers.models, best_effort = options({ auto = true, adapter = { name = case[1] } }) }
       cfg.best_effort.operator_scope = nil
       local action, why = best.verdict("bash", { command = "cat ~/.ssh/id_ed25519" }, { bufnr = 1, await = function() end }, cfg)
       assert.equals("ask", action)
@@ -515,7 +515,7 @@ describe("verdict transport selection", function()
 end)
 
 describe("shared request encoding", function()
-  local cfg = { model = "jev-latest", best_effort = options() }
+  local cfg = { models = helpers.models, best_effort = options() }
   local def = { source = "return function() end" }
   for _, seed in ipairs({ 0, 2 }) do
     it("gives every adapter the same state and questions bytes at seed " .. seed, function()
@@ -567,7 +567,8 @@ describe("fn.classifier_openai transport", function()
     return value
   end }
   local function call(content)
-    return registry.call("fn.classifier_openai", { questions = questions }, ctx, adapter.resolve({ adapter = { name = "openai" } }), content)
+    return registry.call("fn.classifier_openai", { questions = questions }, ctx,
+      adapter.resolve({ adapter = { name = "openai" } }, { models = helpers.models }), content)
   end
   local function sent()
     local requests = helpers.curl.requests()
@@ -592,7 +593,7 @@ describe("fn.classifier_openai transport", function()
       return "https://chatgpt.com/backend-api/codex/responses", { "-H", "chatgpt-account-id: " .. account }
     end)
     assert(call("CONTENT"))
-    assert.same({ name = "fn.openai_codex_request", account = "acct", entry = { id = "gpt-6-luna" } }, seen)
+    assert.same({ name = "fn.openai_codex_request", account = "acct", entry = { id = "offline-openai" } }, seen)
     local request = sent()
     assert.truthy(vim.tbl_contains(request.argv, "https://chatgpt.com/backend-api/codex/responses"))
     assert.truthy(vim.tbl_contains(request.argv, "chatgpt-account-id: acct"))

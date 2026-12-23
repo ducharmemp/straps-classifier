@@ -40,6 +40,8 @@ Then check the install with `:StrapsClassifierStatus` and `:checkhealth straps_c
 
 Set the classifier up before the first Straps session opens, so do not lazy-load it on a command or event. A later `setup()` classifies nothing: it reports an ERROR or raises `... setup must precede sessions and guard freeze`. `:help straps-classifier-install` gives the details.
 
+Straps-suite supplies model IDs. For standalone installs, replace each `YOUR_...` placeholder below with a model ID your provider accepts. Check the selected models with `:StrapsClassifierStatus`. Without a first model, the classifier denies calls that need an assessment.
+
 lazy.nvim:
 
 ```lua
@@ -48,7 +50,7 @@ lazy.nvim:
   lazy = false,
   dependencies = { 'ducharmemp/straps' },
   main = 'straps_classifier',
-  opts = {},
+  opts = { models = { typesafe = 'YOUR_TYPESAFE_MODEL' } },
 }
 ```
 
@@ -62,7 +64,7 @@ vim.pack.add({
   'https://github.com/ducharmemp/straps-classifier',
 })
 require('straps').setup()
-require('straps_classifier').setup()
+require('straps_classifier').setup({ models = { typesafe = 'YOUR_TYPESAFE_MODEL' } })
 ```
 
 Nixvim flake inputs:
@@ -84,7 +86,7 @@ Nixvim configuration:
   ];
   plugins.straps.enable = true;
   plugins.straps-classifier.enable = true;
-  plugins.straps-classifier.settings = { deny_threshold = 0.85; };
+  plugins.straps-classifier.settings = { models.typesafe = "YOUR_TYPESAFE_MODEL"; deny_threshold = 0.85; };
 }
 ```
 
@@ -110,8 +112,8 @@ This README makes no recommendation to enable auto mode. straps-suite enables au
 | --- | --- | --- |
 | strict | [TypeSafe](https://typesafe.ai) | Tool name, capability and input; your latest message (first 500 bytes; last 2000 bytes for `ask_user`); the working directory, the project root and its parent, and the home, temp and dependency directories; resolved path arguments; the names of the Straps entries the classifier protects from redefinition; the version control in use |
 | best-effort | TypeSafe (default), Anthropic or OpenAI | Tool name, input and definition source; working directory; your startup scope and prohibitions; facts the classifier computes from the call, such as the program and arguments it starts; for `ask_user`, the last 2000 bytes of your latest message |
-| best-effort with `user_intent = true` | the same | Adds a window of your session messages, your `ask_user` answers, and the agent message your latest message replies to |
-| auto | the same, and the second judge (Anthropic by default; OpenAI when that is your only login, at `chatgpt.com` with a Codex login) for the calls it rechecks | Adds the message window; your `environment` and `operator_scope` entries; sentences that limit an action (a sentence with a word such as "never", "only" or "must" and an action such as push, delete, deploy or run) from `AGENTS.md` and `CLAUDE.md` in your home directory, in `stdpath('config')/straps`, and in the working directory and each parent, and from every file in Straps' `instructions_files`; recent, related and objected calls; files the agent wrote; link targets and `bulk_replace` file paths; labels for files that hold keys, credentials or personal data; the browser tab's URL and title and the page element's role, name and URL |
+| best-effort with `user_intent = true` | the same | Adds a window of your session messages, your `ask_user` answers, phone messages that `ask_app` of straps-messenger returned and that quoted no message, such answers and messages that code could not confirm as yours, as possible limits only, and the agent message your latest message replies to |
+| auto | the same, and the second judge (Anthropic by default; OpenAI when that is your only login, at `chatgpt.com` with a Codex login) for the calls it rechecks | Adds the message window; your `environment` and `operator_scope` entries; sentences that limit an action (a sentence with a word such as "never", "only" or "must" and an action such as push, delete, deploy or run) from `AGENTS.md` and `CLAUDE.md` in your home directory, in `stdpath('config')/straps`, and in the working directory and each parent, and from every file in Straps' `instructions_files`; recent and related calls, each with whether it returned without an error, returned text whose success code did not check, failed or has not finished; objected calls; files the agent wrote; link targets and `bulk_replace` file paths; labels for files that hold keys, credentials or personal data; the browser tab's URL and title and each named page element's role, name and URL |
 
 `:help straps-classifier-disclosure` lists every field and its size limit.
 
@@ -121,6 +123,7 @@ To turn on the classifier's auto mode in a standalone install, set both acknowle
 
 ```lua
 require('straps_classifier').setup({
+  models = { typesafe = 'YOUR_TYPESAFE_MODEL', anthropic = 'YOUR_ANTHROPIC_MODEL', openai = 'YOUR_OPENAI_MODEL' },
   best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true },
 })
 ```

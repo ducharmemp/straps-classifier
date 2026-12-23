@@ -202,7 +202,7 @@ local function classify(variant, c)
     { latest_user_request = req, child = false, capability = "ask", kind = "ask" }))
   local battery = variant(questions.battery("ask", #labels), #labels)
   local r = with_ctx(function(ctx)
-    local a, e = registry.call("fn.typesafe", { state = state, model = plugin.config.model, questions = battery }, ctx)
+    local a, e = registry.call("fn.typesafe", { state = state, model = assert(vim.env.TYPESAFE_MODEL, "set TYPESAFE_MODEL"), questions = battery }, ctx)
     return { a, e }
   end)
   return r[1], r[2], labels

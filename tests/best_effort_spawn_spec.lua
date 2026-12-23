@@ -11,7 +11,7 @@ local loop = require("straps.loop")
 local dock = require("straps.dock")
 local plugin = require("straps_classifier")
 local entries = require("straps_classifier.entries")
-local cfg = { best_effort = {
+local cfg = { models = require("tests.helpers").models, best_effort = {
   enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true,
   operator_scope = "Local fixtures only.", adapter = { name = "typesafe", votes = 1 },
   max_request_bytes = 65536,

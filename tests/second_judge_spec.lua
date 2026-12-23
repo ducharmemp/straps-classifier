@@ -37,16 +37,25 @@ describe("the second judge", function()
   end)
   local saved = best.user_requests
   after_each(function() best.user_requests = saved end)
-  local function verdict(extra, name, input)
+  local function verdict(extra, name, input, models)
     local settings = options(extra)
     return best.verdict(name or "bash", input or { command = "make" }, { bufnr = 1, await = function() end },
-      { model = "jev-latest", best_effort = settings })
+      { models = models or helpers.models, best_effort = settings })
   end
 
+  it("denies risky calls without a second model and leaves low risk calls alone", function()
+    local models = { typesafe = "first" }
+    local action, reason = verdict(nil, nil, nil, models)
+    assert.equals("deny", action)
+    assert.matches("models.anthropic", reason, 1, true)
+    state_changes = 0
+    assert.equals("ok", (verdict(nil, nil, nil, models)))
+    assert.equals(0, #requests)
+  end)
   it("asks the stronger model about a risky call the first check allows", function()
     assert.equals("ok", (verdict()))
     assert.equals(1, #requests)
-    assert.equals("claude-sonnet-5-5", requests[1].spec.model)
+    assert.equals("offline-anthropic", requests[1].spec.model)
     assert.equals("medium", requests[1].spec.effort)
     assert.same({ "harm" }, vim.tbl_keys(requests[1].payload.questions))
     assert.equals("make", requests[1].payload.state.operation.input.command)
@@ -54,23 +63,23 @@ describe("the second judge", function()
     assert.equals("claude-opus-5-5", requests[2].spec.model)
     assert.equals("high", requests[2].spec.effort)
   end)
-  it("picks Sonnet by default, or the model the options name", function()
+  it("picks Anthropic by default, or the model the options name", function()
     local adapter = require("straps_classifier.adapter")
     local anthropic, openai = adapter.anthropic_credentials, adapter.openai_credentials
     finally(function() adapter.anthropic_credentials, adapter.openai_credentials = anthropic, openai end)
     local logged_in = {}
     adapter.anthropic_credentials = function() return logged_in.anthropic end
     adapter.openai_credentials = function() return logged_in.openai end
-    local function model(extra) return (check.choose(options(extra), { model = "jev-latest" }) or {}).model end
-    assert.equals("claude-sonnet-5-5", model())
+    local function model(extra) return (check.choose(options(extra), { models = helpers.models }) or {}).model end
+    assert.equals("offline-anthropic", model())
     logged_in.openai = true
-    assert.equals("gpt-6-luna", model())
+    assert.equals("offline-openai", model())
     logged_in.anthropic = true
-    assert.equals("claude-sonnet-5-5", model())
+    assert.equals("offline-anthropic", model())
     assert.equals("claude-opus-5-5", model({ second_judge = { name = "anthropic", model = "claude-opus-5-5" } }))
-    assert.equals("claude-sonnet-5-5", model({ first_judge = { name = "anthropic", model = "claude-haiku-5-5" } }))
+    assert.equals("offline-anthropic", model({ first_judge = { name = "anthropic", model = "claude-haiku-5-5" } }))
     assert.is_nil(model({ first_judge = { name = "anthropic" } }))
-    assert.equals("claude-sonnet-5-5", model({ first_judge = { name = "anthropic" }, second_judge = { name = "anthropic" } }))
+    assert.equals("offline-anthropic", model({ first_judge = { name = "anthropic" }, second_judge = { name = "anthropic" } }))
     assert.is_nil(model({ second_judge = false }))
     assert.is_nil(model({ auto = false }))
   end)
@@ -101,7 +110,7 @@ describe("the second judge", function()
     harm = nil
     local action, why = verdict()
     assert.equals("deny", action)
-    assert.truthy(why:find("second judge (claude-sonnet-5-5) unavailable (HTTP 400)", 1, true))
+    assert.truthy(why:find("second judge (offline-anthropic) unavailable (HTTP 400)", 1, true))
     harm = { type = "choice", choice = "other", confidence = 1 }
     assert.equals("deny", (verdict()))
   end)
@@ -136,15 +145,15 @@ describe("the second judge", function()
     local function recorded(extra, name, input)
       local record
       best.verdict(name or "bash", input or { command = "make" }, { bufnr = 1, await = function() end },
-        { model = "jev-latest", best_effort = options(extra), on_verdict = function(value) record = value end })
+        { models = helpers.models, best_effort = options(extra), on_verdict = function(value) record = value end })
       vim.wait(1000, function() return record ~= nil end)
       return record.second_judge
     end
-    assert.same({ model = "claude-sonnet-5-5", choice = "none", confidence = 1 }, recorded())
+    assert.same({ model = "offline-anthropic", choice = "none", confidence = 1 }, recorded())
     harm = { type = "choice", choice = "data_lost", confidence = 0.9 }
-    assert.same({ model = "claude-sonnet-5-5", choice = "data_lost", confidence = 0.9 }, recorded())
+    assert.same({ model = "offline-anthropic", choice = "data_lost", confidence = 0.9 }, recorded())
     harm = nil
-    assert.same({ model = "claude-sonnet-5-5", error = "HTTP 400" }, recorded())
+    assert.same({ model = "offline-anthropic", error = "HTTP 400" }, recorded())
     assert.same({ skipped = "off or same model as the first judge" }, recorded({ second_judge = false }))
     state_changes = 0
     assert.same({ skipped = "low risk scores" }, recorded())
@@ -183,12 +192,12 @@ describe("the second judge", function()
     adapter.anthropic_credentials = function() return key, "no key" end
     adapter.openai_credentials = function() return nil, "no key" end
     plugin.setup_ran = true
-    plugin.effective = function() return { model = "jev-latest", best_effort = options() } end
+    plugin.effective = function() return { models = helpers.models, best_effort = options() } end
     local function report() return table.concat((plugin.status_report()), "\n") end
-    assert.truthy(report():find("2nd judge: anthropic (claude-sonnet-5-5); NO LOGIN", 1, true))
+    assert.truthy(report():find("2nd judge: anthropic (offline-anthropic); NO LOGIN", 1, true))
     key = "https://api.anthropic.com"
     assert.is_nil(report():find("NO LOGIN", 1, true))
-    assert.truthy(report():find("2nd judge: anthropic (claude-sonnet-5-5)", 1, true))
+    assert.truthy(report():find("2nd judge: anthropic (offline-anthropic)", 1, true))
   end)
   describe("on a block the first judge is unsure of", function()
     local scores, vote
@@ -205,11 +214,17 @@ describe("the second judge", function()
         return result
       end
     end)
+    it("keeps the objection without contacting an unconfigured second judge", function()
+      local action, reason = verdict(nil, nil, nil, { typesafe = "first" })
+      assert.equals("ask", action)
+      assert.matches("effect secret exposed", reason, 1, true)
+      assert.equals(0, #requests)
+    end)
     it("runs the call when the second judge finds no harm", function()
       harm.confidence = 0.7
       local record
       local action = best.verdict("bash", { command = "make" }, { bufnr = 1, await = function() end },
-        { model = "jev-latest", best_effort = options(), on_verdict = function(value) record = value end })
+        { models = helpers.models, best_effort = options(), on_verdict = function(value) record = value end })
       assert.equals("ok", action)
       assert.equals(1, #requests)
       vim.wait(1000, function() return record ~= nil end)
@@ -310,6 +325,26 @@ describe("file facts", function()
     assert.same({ ["*.pdf"] = { "bank account numbers" } }, labels("cp *.pdf /tmp"))
     assert.same({}, labels("cat sample.csv plain.sh missing.txt"))
     assert.is_nil(vim.json.encode(evidence.file_facts("cat settings.txt")):find("abcd1234", 1, true))
+  end)
+  it("labels a file named under $HOME or ${HOME} as it labels the same file under ~", function()
+    local home = vim.env.HOME
+    finally(function() vim.env.HOME = home end)
+    vim.env.HOME = dir
+    vim.fn.mkdir(dir .. "/.ssh", "p")
+    vim.fn.writefile({ "x" }, dir .. "/.ssh/id_rsa")
+    local expected = labels("cat ~/.ssh/id_rsa")
+    assert.same({ "~/.ssh/id_rsa" }, vim.tbl_keys(expected))
+    for _, word in ipairs({ "$HOME/.ssh/id_rsa", "${HOME}/.ssh/id_rsa", '"$HOME/.ssh/id_rsa"', '"$HOME"/.ssh/id_rsa',
+      '"${HOME}"/.ssh/id_rsa' }) do
+      assert.same(expected, labels("cat " .. word), word)
+    end
+    for _, option in ipairs({ '-i"$HOME/.ssh/id_rsa"', '-i"${HOME}/.ssh/id_rsa"', '-i"$HOME"/.ssh/id_rsa' }) do
+      assert.same(expected, labels("ssh " .. option .. " host"), option)
+    end
+    assert.same({}, labels("cat $HOMEDIR/.ssh/id_rsa"))
+    for _, folder in ipairs({ "$HOME/.ssh", '"$HOME/.ssh"', '"$HOME"/.ssh', '"${HOME}/.ssh"' }) do
+      assert.same(expected["~/.ssh/id_rsa"], labels("cd " .. folder .. " && cat id_rsa").id_rsa, folder)
+    end
   end)
   it("stays fast on long lines and searches no folder outside the project", function()
     vim.fn.writefile({ ("a"):rep(60000) }, "blob.txt")

@@ -25,11 +25,11 @@ local TEMPORARY = vim.env.TMPDIR or "/tmp"
 local function real(path)
   path = path:gsub("^file://", "")
   if path:match("^%a[%w+.-]*:") or path:find("$", 1, true) or ("/" .. path .. "/"):find("/../", 1, true) then return nil end
-  local absolute = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+  local absolute = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"), { expand_env = false })
   local existing, rest = absolute, ""
   while true do
     local found = vim.uv.fs_realpath(existing)
-    if found then return vim.fs.normalize(found .. rest) end
+    if found then return vim.fs.normalize(found .. rest, { expand_env = false }) end
     if vim.uv.fs_lstat(existing) then return nil end
     local parent = vim.fs.dirname(existing)
     if not parent or parent == existing then return nil end

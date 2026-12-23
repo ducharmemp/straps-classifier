@@ -309,6 +309,74 @@ for _, classification in ipairs({ "dependency_roots", "outside" }) do
   end)
 end
 
+it("resolve_paths follows links before it removes `..`, for paths that exist and paths that do not", function()
+  local base = assert(vim.uv.fs_realpath(vim.fn.fnamemodify(vim.fn.tempname(), ":h"))) .. "/links"
+  local project = base .. "/project"
+  vim.fn.mkdir(project .. "/sub", "p")
+  vim.fn.mkdir(base .. "/far/deep", "p")
+  finally(function() vim.fn.delete(base, "rf") end)
+  assert(vim.uv.fs_symlink("../far/deep", project .. "/link"))
+  assert(vim.uv.fs_symlink(project, base .. "/alias"))
+  assert(vim.uv.fs_symlink("loop", project .. "/loop"))
+  local function resolve(path, root) return (questions.resolve_paths({ path = path }, root or project, {}, {}) or {})[path] end
+  assert.same({ resolved = base .. "/far/f2.txt", within = "outside" }, resolve(project .. "/link/../f2.txt"))
+  assert.same({ resolved = base .. "/f2.txt", within = "outside" }, resolve(project .. "/link/../../f2.txt"))
+  assert.same({ resolved = project .. "/f2.txt", within = "project_root" }, resolve(project .. "/sub/../new/./f2.txt/../../f2.txt"))
+  assert.same({ resolved = project .. "/f2.txt", within = "project_root" }, resolve(base .. "/alias/f2.txt"))
+  assert.equals("project_root", resolve(project .. "/f2.txt", base .. "/alias").within)
+  assert.is_nil(resolve(project .. "/loop/f"))
+  local here = vim.fn.getcwd()
+  vim.cmd.cd(vim.fn.fnameescape(project))
+  local relative = resolve("link/../f2.txt")
+  vim.cmd.cd(vim.fn.fnameescape(here))
+  assert.equals(base .. "/far/f2.txt", relative.resolved)
+end)
+
+it("the protected list names the entries that supply the judge's evidence", function()
+  assert.is_true(vim.tbl_contains(questions.PROTECTED, "fn.capability"))
+  assert.is_true(vim.tbl_contains(questions.PROTECTED, "fn.browser_targets"))
+end)
+
+it("resolve_paths never runs a path's backtick text or matches its wildcards", function()
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local marker = dir .. "/ran"
+  local home = vim.fs.normalize("~")
+  for _, path in ipairs({ "`touch " .. marker .. "`", "~`touch " .. marker .. "`", "$(touch " .. marker .. ")" }) do
+    assert.is_nil((questions.resolve_paths({ path = path }, dir, {}, {}) or {})[path])
+  end
+  assert.is_nil(vim.uv.fs_stat(marker))
+  vim.fn.writefile({}, dir .. "/one")
+  assert.equals("project_root", questions.resolve_paths({ path = dir .. "/*" }, dir, {}, {})[dir .. "/*"].within)
+  assert.equals("project_root", questions.resolve_paths({ path = "~/x" }, home, {}, {})["~/x"].within)
+  assert.is_nil(vim.env.STRAPS_UNSET_VARIABLE)
+  for _, part in ipairs({ "${HOME}", "`x`", "$(x)", "$STRAPS_UNSET_VARIABLE", "a$", "x$HOME", "\\$HOME" }) do
+    local path = "~/out/" .. part .. "/../proj/f"
+    assert.is_nil((questions.resolve_paths({ path = path }, home, {}, {}) or {})[path], path)
+  end
+  for _, path in ipairs({ "$HOME/x", "file:///etc/x", "zip:/x::y$" }) do
+    assert.is_nil((questions.resolve_paths({ path = path }, home, {}, {}) or {})[path], path)
+  end
+  local shell_ran, shell = dir .. "/shell-ran", vim.o.shell
+  vim.fn.writefile({ "#!/bin/sh", "echo ran > " .. shell_ran }, dir .. "/shell")
+  vim.fn.setfperm(dir .. "/shell", "rwx------")
+  vim.o.shell = dir .. "/shell"
+  local root_home = vim.fs.normalize(vim.fn.fnamemodify("~root", ":p")):gsub("/+$", "")
+  assert.truthy(root_home:find("^/"))
+  for _, case in ipairs({ { "~root/x", root_home .. "/x" }, { "~root", root_home } }) do
+    local got = questions.resolve_paths({ path = case[1] }, dir, {}, {})[case[1]]
+    assert.same({ resolved = vim.uv.fs_realpath(case[2]) or case[2], within = "outside" }, got)
+  end
+  assert.equals("project_root", questions.resolve_paths({ path = "~root/x" }, root_home, {}, {})["~root/x"].within)
+  for _, path in ipairs({ "~no-such-user_1.x/x", "~no-such-user", "~root`touch " .. marker .. "`/x", "~root$(touch " .. marker .. ")", "~root*/x", "~+/x" }) do
+    assert.is_nil((questions.resolve_paths({ path = path }, dir, {}, {}) or {})[path], path)
+  end
+  vim.o.shell = shell
+  assert.is_nil(vim.uv.fs_stat(shell_ran))
+  assert.is_nil(vim.uv.fs_stat(marker))
+  vim.fn.delete(dir, "rf")
+end)
+
 it("dependency_roots lists the sibling straps checkout alongside STRAPS_ROOT", function()
   local root = vim.fn.getcwd()
   local sibling = vim.fn.fnamemodify(root, ":h") .. "/straps"

@@ -67,6 +67,27 @@ describe("contained edits", function()
     assert.is_false(recoverable("delete_file", { path = "new.lua" }))
     assert.is_false(recoverable("delete_file", { path = outside .. "/clean.lua" }))
     assert.is_false(recoverable("move_file", { from = "clean.lua", to = "b.lua" }))
+    assert.is_true(recoverable("edit_file", { path = "clean.lua" }))
+    vim.env.CLASSIFIER_NAME = "clean"
+    vim.fn.writefile({ "untracked" }, project .. "/$CLASSIFIER_NAME.lua")
+    vim.fn.mkdir(outside .. "/deep")
+    vim.uv.fs_symlink(outside .. "/deep", project .. "/far")
+    vim.fn.writefile({ "untracked" }, outside .. "/other.lua")
+    vim.fn.writefile({ "a" }, project .. "/other.lua")
+    assert.equals(0, vim.system({ "bash", "-c", "git add other.lua && git -c user.name=t -c user.email=t@t commit -qm y" }, { cwd = project }):wait().code)
+    assert.is_true(recoverable("edit_file", { path = "other.lua" }))
+    assert.is_false(recoverable("edit_file", { path = "$CLASSIFIER_NAME.lua" }))
+    assert.is_false(recoverable("edit_file", { path = "far/../other.lua" }))
+    vim.env.CLASSIFIER_NAME = nil
+  end)
+  it("reads a `$` in the working directory literally", function()
+    vim.env.CLASSIFIER_UP = "../.."
+    assert(vim.uv.fs_mkdir(project .. "/$CLASSIFIER_UP", 448))
+    assert(vim.uv.chdir(project .. "/$CLASSIFIER_UP"))
+    local contained = containment.contained({ "a.lua" })
+    assert(vim.uv.chdir(project))
+    vim.env.CLASSIFIER_UP = nil
+    assert.is_true(contained)
   end)
   it("rejects files the running editor loads", function()
     local saved = vim.o.runtimepath

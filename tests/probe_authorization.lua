@@ -67,7 +67,7 @@ local function request(state, questions)
         if not out then coroutine.yield() end
         return unpack(out)
       end
-      result, err = registry.call("fn.typesafe", { model = "jev-latest", state = state, questions = questions }, ctx)
+      result, err = registry.call("fn.typesafe", { model = assert(vim.env.TYPESAFE_MODEL, "set TYPESAFE_MODEL"), state = state, questions = questions }, ctx)
     end)
     if not ok then err = tostring(failure) end
     done = true

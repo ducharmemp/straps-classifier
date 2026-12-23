@@ -1,6 +1,7 @@
 local helpers = require("tests.helpers")
 
 helpers.setup()
+require("straps_classifier").config.models = helpers.models
 local registry = require("straps.registry")
 local state = require("straps.state")
 

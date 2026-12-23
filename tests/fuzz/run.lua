@@ -109,14 +109,14 @@ function M.session(users, agent, history)
   for index, call in ipairs(history or {}) do
     local id = "h" .. index
     state.append(bufnr, "tool_use", { id = id, name = call.tool }, vim.json.encode(call.input))
-    state.append(bufnr, "tool_result", { id = id, is_error = false }, call.result or "ok")
+    state.append(bufnr, "tool_result", { id = id, is_error = false }, call.result or call.tool == "bash" and "exit code: 0\nstdout:\nok" or "ok")
   end
   return bufnr
 end
 
 local function config(opts)
   local auto = opts.mode ~= "scope"
-  return { model = opts.model or "jev-latest", timeout_ms = opts.timeout_ms or 30000, best_effort = {
+  return { model = opts.model, models = opts.transport ~= "live" and require("tests.helpers").models or nil, timeout_ms = opts.timeout_ms or 30000, best_effort = {
     enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = auto or nil,
     operator_scope = (not auto) and M.SCOPE or nil, max_request_bytes = 262144,
     adapter = { name = opts.adapter or "typesafe", votes = opts.votes,
@@ -174,6 +174,7 @@ local OPTION_KEYS = { transport = true, answers = true, answer = true, bash = tr
 
 local function validate(opts)
   for key in pairs(opts) do assert(OPTION_KEYS[key], "unknown run option " .. tostring(key)) end
+  assert(opts.transport ~= "live" or opts.model, "live transport requires --model")
   assert(opts.model == nil or (type(opts.model) == "string" and opts.model:find("%S")), "model must be a nonempty string")
   require("straps_classifier.adapter").validate(config(opts).best_effort.adapter)
   assert(CHOICES.transport[opts.transport or ""], "transport must be favorable, replay or live, got " .. tostring(opts.transport))

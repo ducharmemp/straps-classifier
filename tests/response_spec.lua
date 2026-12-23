@@ -176,7 +176,7 @@ describe("fn.typesafe transport", function()
   end)
   local function invoke()
     helpers.curl.respond_static(result)
-    return registry.call("fn.typesafe", { questions = questions }, ctx)
+    return registry.call("fn.typesafe", { model = helpers.models.typesafe, questions = questions }, ctx)
   end
   for _, case in ipairs(rejected_metadata) do
     it("rejects HTTP 200 with " .. case[1] .. "=" .. tostring(case[2]), function()
@@ -199,7 +199,7 @@ describe("fn.typesafe transport", function()
     local requests = helpers.curl.requests()
     assert.equals(1, #requests)
     assert.is_true(vim.tbl_contains(requests[1].argv, "Authorization: Bearer isolated-test-key"))
-    assert.same({ questions = questions }, vim.json.decode(requests[1].stdin))
+    assert.same({ model = helpers.models.typesafe, questions = questions }, vim.json.decode(requests[1].stdin))
   end)
   for _, case in ipairs({ { 7 }, { 28 }, { 0, "KILL" }, { 0, "TERM" } }) do
     it("rejects HTTP 200 with exit " .. case[1] .. " signal " .. (case[2] or "none"), function()

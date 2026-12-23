@@ -28,7 +28,7 @@
       mkTrynix = pkgs: pkgs.wrapNeovimUnstable pkgs.neovim-unwrapped {
         plugins = [ straps.packages.${pkgs.stdenv.hostPlatform.system}.default (mkClassifier pkgs) ];
         waylandSupport = false;
-        luaRcContent = ''require("straps").setup({}) require("straps_classifier").setup({})'';
+        luaRcContent = ''require("straps").setup({}) require("straps_classifier").setup({ models = { typesafe = "jev-latest" } })'';
         wrapperArgs = [ "--prefix" "PATH" ":" (nixpkgs.lib.makeBinPath [ pkgs.curl pkgs.ripgrep ]) ];
       };
     in
@@ -77,6 +77,7 @@
                 type = with lib.types; attrsOf anything;
                 default = { };
                 example = {
+                  models.typesafe = "YOUR_TYPESAFE_MODEL";
                   deny_threshold = 0.9;
                   always_deny_patterns = [ "rm%s+%-rf%s+/" "%.ssh/id_" ];
                 };
@@ -85,9 +86,9 @@
                   the config table in lua/straps_classifier/init.lua for every
                   key.
 
-                  Note that with this plugin enabled and no credential reachable
-                  for the selected adapter (a TypeSafe API key by default),
-                  calls that require assessment are denied. Stock delegation
+                  Set `models` for each adapter you use. With this plugin enabled
+                  and no model or no credential reachable for the selected adapter
+                  (TypeSafe by default), calls that require assessment are denied. Stock delegation
                   tools skip this assessment.
                 '';
               };

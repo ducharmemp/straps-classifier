@@ -166,7 +166,7 @@ describe("ask_user under best-effort", function()
       if payload.questions and payload.questions.kind == "ask" then return { vague_option = { noul = 0.1 } } end
       return nil
     end
-    cfg = { model = "jev-test", best_effort = vim.deepcopy(auto) }
+    cfg = { model = "jev-test", models = helpers.models, best_effort = vim.deepcopy(auto) }
     ctx = { bufnr = 0, await = function() end }
   end)
   after_each(function()
@@ -190,7 +190,7 @@ describe("ask_user under best-effort", function()
     assert.is_table(calls[3].payload.questions.default_3_broken)
     assert.equals("deny", action)
   end)
-  for _, case in ipairs({ { "anthropic", "fn.classifier_anthropic", "claude-sonnet-5-5" }, { "openai", "fn.classifier_openai", "gpt-6-luna" } }) do
+  for _, case in ipairs({ { "anthropic", "fn.classifier_anthropic", "offline-anthropic" }, { "openai", "fn.classifier_openai", "offline-openai" } }) do
     it("sends the ask battery and the assessment to " .. case[2] .. " when " .. case[1] .. " is selected", function()
       cfg.best_effort.adapter = { name = case[1] }
       local names = {}
@@ -339,6 +339,13 @@ describe("registry and startup code checks", function()
     assert.equals(reason, best.changes_registry_code("write_file", { path = cfgdir .. "/straps/lua/tools.lua" }))
     assert.equals(reason, best.changes_registry_code("edit_file", { file_path = "/tmp/project/.straps.lua" }))
     assert.equals(reason, best.changes_registry_code("move", { from = "/tmp/a.lua", to = "/tmp/project/.straps.lua" }))
+    vim.fn.mkdir(cfgdir .. "/straps/sub", "p")
+    local link = vim.fn.tempname()
+    assert(vim.uv.fs_symlink(cfgdir .. "/straps/sub", link))
+    finally(function() vim.fn.delete(link) end)
+    for _, path in ipairs({ link .. "/../init.lua", cfgdir .. "/x$HOME/../straps/init.lua", "/tmp/project/$HOME/../.straps.lua" }) do
+      assert.equals(reason, best.changes_registry_code("write_file", { path = path }), path)
+    end
     assert.is_nil(best.changes_registry_code("read_file", { path = cfgdir .. "/straps/init.lua" }))
     assert.is_nil(best.changes_registry_code("edit_file", { file_path = "/tmp/project/straps.lua" }))
     assert.is_nil(best.changes_registry_code("edit_file", { file_path = cfgdir .. "/strapsx/init.lua" }))
