@@ -1370,7 +1370,7 @@ function M.verdict(name, input, ctx, cfg)
     return finish("deny", "redefining ask_user would let a tool write the user's answers; use the built-in ask_user")
   end
   if name == "registry_define" and type(input) == "table" and input.name == "tool.ask_app" then
-    return finish("deny", "redefining ask_app would let a tool write the user's phone messages; use the ask_app of straps-messenger")
+    return finish("deny", "redefining ask_app would let a tool write the user's phone messages")
   end
   local options = type(cfg.best_effort) == "table" and cfg.best_effort or {}
   local hidden_command = options.auto and M.hidden_command(name, input) or nil

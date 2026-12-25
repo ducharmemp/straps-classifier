@@ -374,10 +374,11 @@ One request per assessment. The state holds:
 - your most recent message, its first 500 bytes followed by `[truncated]`
   when longer, skipping blocks the harness appends (`[straps] ...` notices
   about other agents or finished subagents);
-- after it, your newest answer to `ask_user` or to straps-messenger's
-  `ask_app` that came later than that message, with the question (first 150
-  bytes), up to 500 bytes. Code must confirm the tool that returned it
-  (|straps-classifier-unconfirmed|). In a subagent, the subagent's
+- your newest later answer to `ask_user` or, in old transcripts, `ask_app`,
+  up to 500 bytes including the question (first 150 bytes) when quoted.
+  Strict omits the answer if the tool fails the check below or another call
+  in the transcript shares its id (|straps-classifier-unconfirmed|).
+  In a subagent, the subagent's
   latest user block goes instead, as `parent_agent_task`: the task its parent
   agent wrote.
 The transcript is not otherwise sent.
@@ -413,21 +414,21 @@ every assessment with `auto`:
   the session the user typed in;
 - the last 2000 bytes of the agent message your latest message replies to, as
   `agent_message_answered_by_last_request`.
-Each answer you gave through `ask_user`, and each reply to straps-messenger's
-`ask_app` that quotes its question, counts as a message in this window,
-under the same selection rules, and carries the question it answered (first
-500 bytes).
-A phone message that ends the wait of `ask_app` without quoting a message (its result has a `note` field) counts the same way. The
-request holds its text only, with no question and no replied-to agent message.
+The window counts confirmed `ask_user` answers and `ask_app` replies from
+old transcripts under the same selection rules. Each carries the question
+(first 500 bytes) unless the phone message has a `note` field. In that case
+code sends the text without a question or a replied-to agent message.
 
                                                 *straps-classifier-unconfirmed*
 An `ask_user` answer or an `ask_app` message counts as your words only
 when code can confirm the tool that returned it:
-- the definition that is live in the root session is the shipped `ask_user`, or
-  the `ask_app` that straps-messenger registers: global and never redefined;
+- the root session sees the original global definition (version 1) of
+  `ask_user` or the former straps-messenger tool `ask_app`;
 - no other call in the same agent message has the same id.
-A reply that fails either condition is never sent as your request, whatever it
-says. It is sent in `possible_user_limits`, which holds up to eight replies:
+Straps-messenger no longer registers `ask_app`. Without the old definition,
+strict omits the reply. Best-effort with `user_intent` and auto treat it
+like any other unconfirmed reply: it can limit what the agent does but
+cannot authorize a call. `possible_user_limits` holds up to eight replies:
 the newest, then those with a limiting word (|straps-classifier-user-intent|)
 from newest to oldest, then the others. Each is cut to 2000 bytes, with control
 characters replaced by spaces, up to 8000 bytes in total as encoded. A reply
@@ -438,9 +439,9 @@ a limit; 0.5 or more objects. The note tells the judges that these messages
 permit nothing.
 
 Code checks the definition that is live now, not the one that returned the
-reply. If you approve a replacement of `ask_user` or `ask_app` and it is
-removed later, code does not detect it, and the replies that it returned count
-as your words. Code denies a `registry_define` of either tool
+reply. If you approve a replacement and later restore the original definition,
+code can count the replacement's replies as your words. Code denies a
+`registry_define` of either tool
 (|straps-classifier-transcripts|), so such a replacement takes another call,
 such as an `eval_lua` that you approve.
 
@@ -1143,9 +1144,8 @@ A limiting message is one that contains:
 
 The window skips Straps notices (harness notices, messages from peer agents
 and orphaned tool-result notices) and excision and compaction receipts. It
-adds each answer the user gave through `ask_user` with the question it
-answered, and each phone message that `ask_app` returned, with the question
-when the message quotes it
+adds confirmed `ask_user` answers with their questions and confirmed
+`ask_app` messages from old transcripts with any question they quote
 (|straps-classifier-disclosure-best-effort|). Only the answer decides whether
 it counts as a limiting message, and an answer does not change which agent
 message a later reply answers. The replied-to agent message lets a short reply
@@ -1638,10 +1638,8 @@ Run `:StrapsAuto` for the tools the agent may use, then
   reply;
 - a `spawn` that would ask before sharing its task with another provider is
   refused;
-- calls you granted keep running. This includes a tool that asks you a
-  question or sends a message outside Neovim, such as straps-messaging's
-  `ask_app` and `message_app`, when you granted that tool or its `agent_tool`
-  category (`:StrapsAuto agent_tool`).
+- calls you granted keep running, including tools that ask you a question
+  or send a message outside Neovim.
 An away session stops after 6 blocked calls in a row or 20 in total since the
 user's last message, and runs nothing more until the user sends one. Away
 grants nothing, and |:StrapsClassifierAway| off replays nothing.
