@@ -211,7 +211,7 @@ end
 
 local function direct_objection(text, matches, targets)
   local trimmed = vim.trim(text)
-  if trimmed:match("^%[straps%]") or trimmed:match("^Answer to the agent's ask_user question") then return false end
+  if trimmed:match("^%[straps%]") or trimmed:match("^Answer to the agent's ask_%a+ question") then return false end
   local lines, fenced, excluded, example = {}, nil, false, false
   local function paragraph()
     local joined = table.concat(lines, " ")
@@ -327,9 +327,16 @@ end
 
 local ASK_APP_SOURCE = "return function(input, ctx) return require('straps_messenger').ask_app(input, ctx) end"
 
-local function unquoted_phone_text(content)
+local function phone_text(content)
   local ok, message = pcall(vim.json.decode, content)
-  if ok and type(message) == "table" and type(message.note) == "string" and type(message.text) == "string" then return message.text end
+  if not ok or type(message) ~= "table" or type(message.text) ~= "string" then return nil end
+  if type(message.note) == "string" then return message.text, false end
+  if type(message.reply_to) == "string" then return message.text, true end
+end
+
+local function labelled_answer(state, tool, question, content)
+  local plain = question:gsub("%c", " ")
+  return ("Answer to the agent's %s question %s: %s"):format(tool, vim.json.encode(state.utf8_cut(plain, 500)), content)
 end
 
 local USER_REPLIES = {
@@ -340,14 +347,14 @@ local USER_REPLIES = {
     end,
     read = function(state, content, question)
       if not (content:find("^user answered") or content:find("^user chose option")) then return nil end
-      return ("Answer to the agent's ask_user question %s: %s"):format(vim.json.encode(state.utf8_cut(question, 500)), content), content
+      return labelled_answer(state, "ask_user", question, content), content
     end,
   },
   ask_app = {
     genuine = function(entry) return entry.source == ASK_APP_SOURCE end,
-    read = function(state, content)
-      local text = unquoted_phone_text(content)
-      if text and user_words(state, text) then return text, text end
+    read = function(state, content, question)
+      local text, quoted = phone_text(content)
+      if text and user_words(state, text) then return quoted and labelled_answer(state, "ask_app", question, text) or text, text end
     end,
   },
 }
@@ -361,6 +368,30 @@ local function genuine_replies(root)
   end
   registry.set_active_scope(previous)
   return out
+end
+
+function M.last_answer(bufnr)
+  local state = require("straps.state")
+  local blocks = state.block_texts(bufnr)
+  local calls, uses = {}, {}
+  for _, block in ipairs(blocks) do
+    local id = block.kind == "tool_use" and block.attrs and block.attrs.id
+    if id then calls[id], uses[id] = block, (uses[id] or 0) + 1 end
+  end
+  local genuine
+  for index = #blocks, 1, -1 do
+    local block = blocks[index]
+    if block.kind == "user" and user_words(state, block.content) then return nil end
+    local id = block.kind == "tool_result" and block.attrs and block.attrs.is_error ~= true and block.attrs.id
+    local reply = id and calls[id] and USER_REPLIES[calls[id].attrs.name]
+    if reply then
+      genuine = genuine or genuine_replies(bufnr)
+      local ok, input = pcall(vim.json.decode, calls[id].content)
+      local question = ok and type(input) == "table" and type(input.question) == "string" and input.question or ""
+      local text = reply.read(state, block.content, state.utf8_cut(question, 150))
+      if text then return genuine[calls[id].attrs.name] and uses[id] == 1 and text or nil end
+    end
+  end
 end
 
 local function possible_limits(state, replies, sent)

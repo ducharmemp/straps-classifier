@@ -373,15 +373,19 @@ One request per assessment. The state holds:
 - the protected-entry list and the version control in use;
 - your most recent message, its first 500 bytes followed by `[truncated]`
   when longer, skipping blocks the harness appends (`[straps] ...` notices
-  about other agents or finished subagents). In a subagent, the subagent's
+  about other agents or finished subagents);
+- after it, your newest answer to `ask_user` or to straps-messenger's
+  `ask_app` that came later than that message, with the question (first 150
+  bytes), up to 500 bytes. Code must confirm the tool that returned it
+  (|straps-classifier-unconfirmed|). In a subagent, the subagent's
   latest user block goes instead, as `parent_agent_task`: the task its parent
   agent wrote.
 The transcript is not otherwise sent.
 
 For the builtin `ask_user`, the state holds the tool name, its capability, the
 whole input (never elided; over `ask_state_bytes` it is refused), the options
-numbered from 1, and the tail of your most recent message up to 2000 bytes
-(the parent's task in a subagent).
+numbered from 1, the tail of your most recent message up to 2000 bytes (the
+parent's task in a subagent), and your newest later answer, up to 2000 bytes.
 
 Best-effort and auto send ~         *straps-classifier-disclosure-best-effort*
 Every assessed call, every adapter:
@@ -409,17 +413,15 @@ every assessment with `auto`:
   the session the user typed in;
 - the last 2000 bytes of the agent message your latest message replies to, as
   `agent_message_answered_by_last_request`.
-Each answer you gave through `ask_user` counts as a message in this window,
+Each answer you gave through `ask_user`, and each reply to straps-messenger's
+`ask_app` that quotes its question, counts as a message in this window,
 under the same selection rules, and carries the question it answered (first
 500 bytes).
-A phone message that ends the wait of straps-messenger's `ask_app` without
-quoting a message (its result has a `note` field) counts the same way. The
+A phone message that ends the wait of `ask_app` without quoting a message (its result has a `note` field) counts the same way. The
 request holds its text only, with no question and no replied-to agent message.
-A reply that quotes the question stays tool-result data, so the judges do not
-see it as your words.
 
                                                 *straps-classifier-unconfirmed*
-An `ask_user` answer or such an `ask_app` message counts as your words only
+An `ask_user` answer or an `ask_app` message counts as your words only
 when code can confirm the tool that returned it:
 - the definition that is live in the root session is the shipped `ask_user`, or
   the `ask_app` that straps-messenger registers: global and never redefined;
@@ -1142,7 +1144,8 @@ A limiting message is one that contains:
 The window skips Straps notices (harness notices, messages from peer agents
 and orphaned tool-result notices) and excision and compaction receipts. It
 adds each answer the user gave through `ask_user` with the question it
-answered, and each `ask_app` phone message that quoted no message
+answered, and each phone message that `ask_app` returned, with the question
+when the message quotes it
 (|straps-classifier-disclosure-best-effort|). Only the answer decides whether
 it counts as a limiting message, and an answer does not change which agent
 message a later reply answers. The replied-to agent message lets a short reply

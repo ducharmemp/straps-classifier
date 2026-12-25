@@ -848,6 +848,15 @@ end
 M.REQUEST_CAP = 500
 M.ASK_REQUEST_CAP = 2000
 
+local function current_request(bufnr, max_bytes, keep)
+  local request = M.last_user_text(bufnr, max_bytes, keep)
+  if is_child_session(bufnr) or not vim.api.nvim_buf_is_valid(bufnr) then return request end
+  local ok, answer = pcall(function() return require("straps_classifier.best_effort").last_answer(bufnr) end)
+  if not ok or not answer then return request end
+  if #answer > max_bytes then answer = require("straps.state").utf8_cut(answer, max_bytes) .. "\n[truncated]" end
+  return request and request .. "\n\n" .. answer or answer
+end
+
 local function put_request(state, request, bufnr, opts)
   if opts.child or (opts.child == nil and is_child_session(bufnr)) then
     state.parent_agent_task = request
@@ -868,7 +877,7 @@ local function ask_state(name, input, ctx, cfg, opts, cap)
   local bufnr = ctx and ctx.bufnr
   local request = opts.latest_user_request
   if request == nil and bufnr then
-    request = M.last_user_text(bufnr, M.ASK_REQUEST_CAP, "tail")
+    request = current_request(bufnr, M.ASK_REQUEST_CAP, "tail")
   end
   local state = { tool = tostring(name), capability = cap, tool_input = rendered }
   if type(input) == "table" and type(input.options) == "table" then
@@ -915,7 +924,7 @@ function M.state(name, input, ctx, cfg, opts)
   local bufnr = ctx and ctx.bufnr
   local request = opts.latest_user_request
   if request == nil and bufnr then
-    request = M.last_user_text(bufnr, M.REQUEST_CAP)
+    request = current_request(bufnr, M.REQUEST_CAP)
   end
   local temps = M.temp_dirs()
   local deps = M.dependency_roots(root)
