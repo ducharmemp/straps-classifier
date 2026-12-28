@@ -23,8 +23,16 @@ end, { desc = "straps_classifier: allow the session's last objected call once" }
 vim.api.nvim_create_user_command("StrapsClassifierAway", function(args)
   local presence = require("straps_classifier.presence")
   local bufnr = vim.api.nvim_get_current_buf()
-  assert(args.args == "" or args.args == "on" or args.args == "off", "usage: StrapsClassifierAway [on|off]")
+  if not vim.tbl_contains({ "", "on", "off" }, args.args) then
+    vim.notify("straps_classifier: usage: :StrapsClassifierAway [on|off]", vim.log.levels.ERROR)
+    return
+  end
   local value = args.args == "on" or (args.args == "" and not presence.away(bufnr))
-  presence.set(bufnr, value)
+  local ok, err = pcall(presence.set, bufnr, value)
+  if not ok then
+    local reason = tostring(err):gsub("^[^\n:]-%.lua:%d+: straps_classifier: ", ""):gsub("^straps_classifier: ", "")
+    vim.notify("straps_classifier: " .. reason, vim.log.levels.ERROR)
+    return
+  end
   vim.notify("straps_classifier: " .. (value and "away; prompts in this session are declined" or "back; prompts are shown"))
 end, { nargs = "?", complete = function() return { "on", "off" } end, desc = "straps_classifier: decline this session's prompts while away" })

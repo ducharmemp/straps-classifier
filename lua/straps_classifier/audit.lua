@@ -501,23 +501,23 @@ function M.open()
     vim.bo[bufnr].buftype = "nofile"
     vim.bo[bufnr].swapfile = false
     vim.bo[bufnr].filetype = "straps_classifier"
-    local function map(lhs, fn)
-      vim.keymap.set("n", lhs, fn, { buffer = bufnr, nowait = true, silent = true })
+    local function map(lhs, desc, fn)
+      vim.keymap.set("n", lhs, fn, { buffer = bufnr, nowait = true, silent = true, desc = "straps_classifier: " .. desc })
     end
-    map("<CR>", open_record)
-    map("o", function()
+    map("<CR>", "open the record", open_record)
+    map("o", "open the session in a split", function()
       local _, s = entry_at_cursor()
       if s and type(s.key) == "number" and vim.api.nvim_buf_is_valid(s.key) then
         vim.cmd("split")
         vim.api.nvim_win_set_buf(0, s.key)
       end
     end)
-    map("d", function()
+    map("d", "show only objections, or every record", function()
       filter_objections = not filter_objections
       M.render(vim.api.nvim_get_current_buf())
     end)
-    map("R", function() M.render(vim.api.nvim_get_current_buf()) end)
-    map("x", clear_at_cursor)
+    map("R", "refresh the audit", function() M.render(vim.api.nvim_get_current_buf()) end)
+    map("x", "clear the records of the session at the cursor", clear_at_cursor)
   end
   local win = window_with_buf(bufnr)
   if win then

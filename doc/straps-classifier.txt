@@ -299,9 +299,9 @@ setting requires a restart.
 :StrapsClassifierAway [on|off]                         *:StrapsClassifierAway*
     Declines every prompt in this session and its subagents while on,
     including one already open. Without an argument it toggles. It grants
-    nothing, and turning it off replays nothing. Needs Straps'
-    `permission_review = "deferred"`, because nothing can decline a modal
-    prompt. |straps-classifier-away|
+    nothing, and turning it off replays nothing. Needs best-effort mode and
+    Straps' `permission_review = "deferred"`, because nothing can decline a
+    modal prompt. |straps-classifier-away|
 
 ==============================================================================
                                                    *straps-classifier-privacy*
@@ -1643,8 +1643,9 @@ Run `:StrapsAuto` for the tools the agent may use, then
 An away session stops after 6 blocked calls in a row or 20 in total since the
 user's last message, and runs nothing more until the user sends one. Away
 grants nothing, and |:StrapsClassifierAway| off replays nothing.
-`best_effort.unattended = true` starts every session away. Both need Straps'
-`permission_review = "deferred"`, because nothing can decline a modal prompt.
+`best_effort.unattended = true` starts every session away. Both need
+best-effort mode and Straps' `permission_review = "deferred"`, because nothing
+can decline a modal prompt.
 
 ==============================================================================
 17. AUDIT                                            *straps-classifier-audit*

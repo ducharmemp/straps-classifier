@@ -282,6 +282,38 @@ it(":StrapsClassifierStatus notifies at the report's level", function()
   plugin.installed, plugin.install_error = true, nil
 end)
 
+it(":StrapsClassifierAway reports a refusal as one line and leaves the state alone", function()
+  vim.g.loaded_straps_classifier = nil
+  dofile(root .. "/plugin/straps_classifier.lua")
+  local presence = require("straps_classifier.presence")
+  local session = fresh_session()
+  local said, notify = {}, vim.notify
+  vim.notify = function(message, level) said[#said + 1] = { message, level } end
+  local ran, err = pcall(function()
+    vim.api.nvim_set_current_buf(session)
+    vim.cmd("StrapsClassifierAway maybe")
+    vim.cmd("StrapsClassifierAway on")
+    vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(false, true))
+    vim.cmd("StrapsClassifierAway on")
+  end)
+  vim.notify = notify
+  assert(ran, err)
+  assert.same({
+    { "straps_classifier: usage: :StrapsClassifierAway [on|off]", vim.log.levels.ERROR },
+    { "straps_classifier: away needs best-effort mode", vim.log.levels.ERROR },
+    { "straps_classifier: run this from a straps session", vim.log.levels.ERROR },
+  }, said)
+  assert.is_false(presence.away(session))
+end)
+
+it("every audit key has a description", function()
+  local described = {}
+  for _, mapping in ipairs(vim.api.nvim_buf_get_keymap(audit.open(), "n")) do
+    described[mapping.lhs] = vim.startswith(mapping.desc or "", "straps_classifier: ")
+  end
+  assert.same({ ["<CR>"] = true, o = true, d = true, R = true, x = true }, described)
+end)
+
 it("checkhealth reports install, key and counts", function()
   audit.clear()
   audit.record(0, { tool = "a", action = "deny", reason = "x", failure = "timeout" })
