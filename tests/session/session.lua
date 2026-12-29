@@ -517,7 +517,8 @@ local function run()
       and call.verdict and call.verdict.action == "ask" and call.gate_calls == 0, "unpaired classifier prompt")
     local index = not case.capture_only and case.confirm == "yes" and 1 or 2
     call.prompt = { name = spec.name, title = spec.title, preview = spec.preview, choices = spec.choices, index = index }
-    assert(spec.name == call.tool and spec.title == "classifier objected: " .. call.tool
+    assert(spec.name == call.tool and spec.title == "classifier objected, run anyway: " .. call.tool
+      and spec.relay == true and vim.deep_equal(spec.arguments, call.input)
       and spec.preview == "classifier objection: " .. call.verdict.reason .. "\n\n" .. vim.inspect(call.input)
       and vim.deep_equal(spec.choices, { { label = "yes", key = "y", index = 1 }, { label = "no", key = "n", index = 2 } }),
       "unexpected classifier prompt")

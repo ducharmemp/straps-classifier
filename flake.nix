@@ -16,7 +16,7 @@
         pname = "straps-classifier";
         version = self.shortRev or self.dirtyShortRev or "dev";
         src = self;
-        # curl is the only runtime dependency (fn.typesafe and fn.classifier_* shell out to it).
+        # curl is the only required runtime program (fn.typesafe and fn.classifier_* shell out to it); best-effort mode also runs jj and git in a project that has them.
         # Not wrapped in: surface it through the nixvim module's extraPackages,
         # which straps already does for its own provider.
         meta = {
@@ -83,8 +83,7 @@
                 };
                 description = ''
                   Passed verbatim to require("straps_classifier").setup(). See
-                  the config table in lua/straps_classifier/init.lua for every
-                  key.
+                  :help straps-classifier-options for every key.
 
                   Set `models` for each adapter you use. With this plugin enabled
                   and no model or no credential reachable for the selected adapter

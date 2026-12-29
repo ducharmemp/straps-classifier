@@ -117,7 +117,7 @@ function M.all()
   return out
 end
 
---- Counts for :checkhealth: allows, asks with the user's answers, denies, and
+--- Counts for :checkhealth: allows, asks with the answers of the user or of a caller that approved the call, denies, and
 --- deny failures by cause. Any action other than ask or deny counts as an allow.
 --- An ask the guard did not use counts as nothing.
 function M.counts()
@@ -132,7 +132,8 @@ function M.counts()
         end
       elseif e.action == "ask" then
         if e.decision ~= "not used" then total.ask = total.ask + 1 end
-        local key = e.decision and e.decision:gsub(" ", "_")
+        local decision = e.decision == "approved before the call" and "approved" or e.decision
+        local key = decision and decision:gsub(" ", "_")
         if key and total[key] then
           total[key] = total[key] + 1
         end
@@ -146,7 +147,7 @@ end
 
 local record_lines
 
---- Store the user's answer to the objection behind `record` (the table record()
+--- Store the decision about the objection behind `record` (the table record()
 --- returned). Matches by seq, so overlapping prompts each mark their own call.
 function M.decide(bufnr, record, decision)
   if type(record) ~= "table" or type(record.seq) ~= "number" then

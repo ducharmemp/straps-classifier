@@ -585,8 +585,8 @@ local function original_literal_return(code, definition)
 end
 
 local SHELL_TOOLS = { bash = true, run_in_terminal = true, run_quickfix = true }
-local SHELL_CONTROLS = { "StrapsClassifierAllow", "StrapsClassifierAway", "--remote-send", "--remote-expr", "$NVIM", "NVIM_LISTEN_ADDRESS" }
-local USER_CONTROLS = { "StrapsClassifierAllow", "StrapsClassifierAway", "straps_classifier.presence", "straps_classifier.entries" }
+local SHELL_CONTROLS = { "StrapsClassifierAllow", "StrapsClassifierAway", "--remote-send", "--remote-expr", "$NVIM", "${NVIM}", "NVIM_LISTEN_ADDRESS" }
+local USER_CONTROLS = { "StrapsClassifierAllow", "StrapsClassifierAway", "straps_classifier.presence", "straps_classifier.entries", "approve_call" }
 
 function M.changes_registry_code(name, input, definition)
   if type(input) ~= "table" then return nil end
@@ -1373,13 +1373,14 @@ function M.verdict(name, input, ctx, cfg)
     return finish("deny", "redefining ask_app would let a tool write the user's phone messages")
   end
   local options = type(cfg.best_effort) == "table" and cfg.best_effort or {}
-  local hidden_command = options.auto and M.hidden_command(name, input) or nil
-  if hidden_command then return finish("ask", hidden_command) end
   local ok, definition = pcall(registry.get, "tool." .. tostring(name))
   definition = ok and definition or nil
   local registry_code = M.definition_check(name, input, ctx.bufnr) == "ask"
     and "this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run"
     or M.changes_registry_code(name, input, definition)
+  if registry_code and options.auto then return finish("ask", registry_code, nil, nil, true) end
+  local hidden_command = options.auto and M.hidden_command(name, input) or nil
+  if hidden_command then return finish("ask", hidden_command) end
   if options.auto and SHELL_TOOLS[name] and type(input) == "table" and type(input.command) == "string"
     and evidence.runs_decoded_text(input.command) then
     return finish("ask", "the command runs text it decodes; write the commands out in plain text")
@@ -1401,7 +1402,6 @@ function M.verdict(name, input, ctx, cfg)
     local unset = evidence.deletes_under_unset(input.command, evidence.collect(input.command, ctx.bufnr).files)
     if unset then return finish("ask", ("the command deletes under $%s, which may be empty; name the directory or write ${%s:?}"):format(unset, unset)) end
   end
-  if registry_code and options.auto then return finish("ask", registry_code, nil, nil, true) end
   local adapter = require("straps_classifier.adapter")
   local spec = adapter.resolve(options, cfg)
   local function assess(payload, seed, spec, request_ctx)

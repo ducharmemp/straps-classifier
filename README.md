@@ -21,7 +21,7 @@ Neovim 0.11 or newer, Straps, `curl`, a [TypeSafe](https://typesafe.ai) API key,
 
 Included in [straps-suite](https://github.com/ducharmemp/straps-suite) as `extensions.classifier`.
 
-Try it: run `read -rs TYPESAFE_API_KEY && export TYPESAFE_API_KEY`, type your TypeSafe key and press Enter, then run `nix run github:ducharmemp/straps-suite#trynix`. Without the key, the classifier denies every agent tool call it would send to TypeSafe. `trynix` is a flake package that starts Neovim with straps-suite, which runs this extension in auto mode. This repository's own `trynix` pins an older Straps and fails at startup; use the suite's `trynix`.
+Try it: run `read -rs TYPESAFE_API_KEY && export TYPESAFE_API_KEY`, type your TypeSafe key and press Enter, then run `nix run github:ducharmemp/straps-suite#trynix`. Without the key, the classifier denies every agent tool call it would send to TypeSafe. `trynix` is a flake package that starts Neovim with straps-suite, which runs this extension in auto mode.
 
 ## Quick start
 
@@ -102,7 +102,7 @@ A judge is the service that rates a call: TypeSafe (a third-party rating service
 
 In auto mode, a second judge (Anthropic by default; OpenAI when that is your only login, at `chatgpt.com` with a Codex login) rechecks two kinds of call. The first is a possibly risky call the first judge allowed, other than reads, and file writes and edits (`write_file`, `edit_file`, `patch_file`) inside the project or a temporary directory. The second is a call the first judge blocked with low confidence. Without that login, the classifier denies the possibly risky calls it would recheck, unless you set `second_judge = false`. `:help straps-classifier-terms` gives the cutoffs.
 
-When the classifier's auto mode objects to a call while you are present, Straps shows the reason and the input with a Yes/No prompt. A no blocks the call and tells the agent how you can allow it; `:StrapsClassifierAllow` allows that exact call once. A `:StrapsAuto` grant does not answer the prompt; you answer it. Run `:StrapsClassifierAway on` before you leave an agent alone, so objections go back to the agent instead of waiting for you.
+When the classifier's auto mode objects to a call while you are present, Straps shows the reason and the input with a Yes/No prompt. A no blocks the call and tells the agent how you can allow it; `:StrapsClassifierAllow` allows that exact call once. A `:StrapsAuto` grant does not answer the prompt; you answer it. With straps-messenger's `session_sync` and a paired phone, the prompt also goes to the phone, encrypted, with the reason and the whole input, and you can answer it there. Run `:StrapsClassifierAway on` before you leave an agent alone, so objections go back to the agent instead of waiting for you; leave it off to answer objections on the phone.
 
 This README makes no recommendation to enable auto mode. straps-suite enables auto mode by default and sets `acknowledge_risk` and `disclosure_approved` for you. To turn auto mode off in straps-suite, set `extensions = { classifier = { best_effort = false } }` for strict mode, or `extensions = { classifier = false }` to leave the classifier out.
 

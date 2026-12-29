@@ -456,9 +456,10 @@ end
   registry.define_default({
     name = "fn.classifier_audit_decide",
     kind = "fn",
-    doc = "Record the user's answer to a classifier objection: (bufnr, record, decision) -> record | nil."
-      .. " record is the table fn.classifier_audit returned for the objected call; decision is 'approved',"
-      .. " 'declined', 'prompt failed', 'returned to agent' or 'not used' (an early verdict the guard has not used); nil clears it. Redefine together with fn.classifier_audit.",
+    doc = "Record the decision about a classifier objection: (bufnr, record, decision) -> record | nil."
+      .. " record is the table fn.classifier_audit returned for the objected call; decision is 'approved', 'approved before the call',"
+      .. " 'declined', 'prompt failed', 'returned to agent' or 'not used' (an early verdict the guard has not used, or an approved call whose"
+      .. " run stopped during the assessment); nil clears it. Redefine together with fn.classifier_audit.",
     source = [==[
 return function(bufnr, record, decision)
   return require("straps_classifier.audit").decide(bufnr, record, decision)
@@ -632,14 +633,16 @@ local function preview_text(reason, input)
 end
 
 --- Ask the user whether to run a call the auto classifier objected to or a best-effort code check stopped.
---- Grants never answer this prompt; only a yes runs the call.
+--- Grants never answer this prompt; only a yes runs the call. The guard does not call this function for an allowance whose
+--- objection needs no consent.
 function M.ask_override(name, input, ctx, reason)
   local preview = preview_text(reason, input)
   local function present()
     return require("straps.attention").prompt(ctx, "permission", vim.fn.confirm,
       "straps: the classifier objected to " .. tostring(name) .. ". Run it anyway?\n" .. preview, "&Yes\n&No", 2)
   end
-  local spec = { name = tostring(name), title = "classifier objected: " .. tostring(name), preview = preview,
+  local spec = { relay = true, arguments = input, name = tostring(name),
+    title = "classifier objected, run anyway: " .. tostring(name), preview = preview,
     choices = { { label = "yes", key = "y", index = 1 }, { label = "no", key = "n", index = 2 } } }
   local ok, choice = pcall(require("straps_classifier.presence").declinable, ctx, function()
     return require("straps.dock").confirm(ctx, present, spec)
@@ -651,10 +654,13 @@ local objections, allowances, order = {}, {}, 0
 
 local OBJECTION_LIMIT = 50
 
-local function same_call(entry, name, input)
+local function identity_of(name)
   local ok, definition = pcall(require("straps.registry").get, "tool." .. name)
-  return entry.name == name and entry.cwd == vim.fn.getcwd() and entry.identity == (ok and definition and definition.identity or nil)
-    and vim.deep_equal(entry.input, input)
+  return ok and definition and definition.identity or nil
+end
+
+local function same_call(entry, name, input)
+  return entry.name == name and entry.cwd == vim.fn.getcwd() and entry.identity == identity_of(name) and vim.deep_equal(entry.input, input)
 end
 
 local function request_state(bufnr)
@@ -673,14 +679,13 @@ function M.objection_count() return order end
 
 function M.note_objection(bufnr, name, input, reason)
   order = order + 1
-  local ok, definition = pcall(require("straps.registry").get, "tool." .. name)
   for buf in pairs(objections) do
     if not vim.api.nvim_buf_is_valid(buf) then objections[buf], allowances[buf] = nil, nil end
   end
   local list = objections[bufnr] or {}
   objections[bufnr] = list
   list[#list + 1] = { name = name, input = vim.deepcopy(input), reason = reason, order = order, cwd = vim.fn.getcwd(),
-    identity = ok and definition and definition.identity or nil, requests = request_state(bufnr) }
+    identity = identity_of(name), requests = request_state(bufnr) }
   if #list > OBJECTION_LIMIT then table.remove(list, 1) end
 end
 
@@ -711,8 +716,9 @@ end
 
 function M.take_allowance(bufnr, name, input)
   if not M.has_allowance(bufnr, name, input) then return false end
+  local origin = allowances[bufnr].origin
   allowances[bufnr] = nil
-  return true
+  return true, origin
 end
 
 function M.last_objection(bufnr)
@@ -738,6 +744,40 @@ function M.allow_last(bufnr)
   objections[owner] = vim.tbl_filter(function(entry) return entry ~= objection end, objections[owner] or {})
   allowances[owner] = objection
   return true
+end
+
+--- Approve one call before it runs, for a caller whose user approved the exact text: (bufnr, name, input) -> remove.
+--- An "ask" verdict for the same tool, input, working directory and tool definition then runs without the prompt.
+--- A "deny" verdict still refuses, and an "ask" that needs the user's consent still prompts. The buffer holds one
+--- allowance, shared with :StrapsClassifierAllow. remove() clears an unused approval. Raises for an invalid buffer
+--- number, a name that is no string, an input that is no table or cannot be copied, a session, a child of a session, a buffer
+--- with a running loop, and while a tool body runs.
+function M.approve_call(bufnr, name, input)
+  local registry, presence, loop = require("straps.registry"), require("straps_classifier.presence"), require("straps.loop")
+  if type(bufnr) ~= "number" or bufnr <= 0 or bufnr > 2147483647 or bufnr % 1 ~= 0 or not vim.api.nvim_buf_is_valid(bufnr) then
+    error("straps_classifier: approve_call needs a valid buffer number", 2)
+  end
+  if type(name) ~= "string" then error("straps_classifier: approve_call needs a tool name", 2) end
+  if type(input) ~= "table" then error("straps_classifier: approve_call needs an input table", 2) end
+  if registry.tool_body_running_here() then error("straps_classifier: approve_call refuses a call from a tool body", 2) end
+  local root = presence.root(bufnr)
+  if vim.b[bufnr].straps_session == true or vim.b[root].straps_session == true then
+    error("straps_classifier: approve_call refuses a session buffer and a child of one", 2)
+  end
+  if loop.running(bufnr) or loop.running(root) then error("straps_classifier: approve_call refuses a buffer with a running loop", 2) end
+  local previous = registry.set_active_scope(bufnr)
+  local ok, entry = pcall(function()
+    if objections[bufnr] then
+      objections[bufnr] = vim.tbl_filter(function(objection) return not same_call(objection, name, input) end, objections[bufnr])
+    end
+    return { name = name, input = vim.deepcopy(input), cwd = vim.fn.getcwd(), identity = identity_of(name), origin = "caller" }
+  end)
+  registry.set_active_scope(previous)
+  if not ok then error("straps_classifier: approve_call cannot keep this input: " .. tostring(entry), 2) end
+  allowances[bufnr] = entry
+  return function()
+    if allowances[bufnr] == entry then allowances[bufnr] = nil end
+  end
 end
 
 local brakes = {}
@@ -801,6 +841,7 @@ function M.register_guard()
     kind = "hook",
     doc = "straps_classifier: classify tool calls except stock spawn, spawn_wait and send_message."
       .. " Block deny verdicts and ask about ask verdicts (an auto objection or a best-effort code check)."
+      .. " An allowance from :StrapsClassifierAllow or approve_call answers an ask that needs no consent."
       .. " Store ok for the confirm chain, which preserves the operator's decision."
       .. " Calls requiring assessment need an await context.",
     source = [==[
@@ -848,7 +889,7 @@ return function(op, name, input, ctx, info)
   if best_effort and name == "ask_user" and presence.away(bufnr) then
     return false, "classifier: " .. entries.AWAY_QUESTION
   end
-  local allowance = entries.take_allowance(bufnr or 0, name, input)
+  local allowance, origin = entries.take_allowance(bufnr or 0, name, input)
   local repeated = best_effort and not allowance and entries.repeated_objection(bufnr or 0, name, input)
   if repeated then
     entries.note_blocked(bufnr)
@@ -861,11 +902,18 @@ return function(op, name, input, ctx, info)
       return false, "classifier: run stopped before the assessment finished"
     end
   end
+  if allowance and ctx.cancelled and ctx.cancelled() then
+    return false, "classifier: run stopped before the assessment finished"
+  end
   local action, reason, record, consent
   if verdict then
     action, reason, record, consent = unpack(verdict, 2, verdict.n)
   else
     action, reason, record, consent = registry.call("fn.risk_verdict", name, input, ctx)
+  end
+  if allowance and ctx.cancelled and ctx.cancelled() then
+    if action == "ask" then pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, "not used") end
+    return false, "classifier: run stopped before the assessment finished"
   end
 
   if best_effort and name == "ask_user" and presence.away(bufnr) then
@@ -874,7 +922,8 @@ return function(op, name, input, ctx, info)
 
   if action == "ask" then
     local approved, failed, cancelled
-    if allowance then
+    local allowed = allowance and not consent
+    if allowed then
       approved = true
     elseif presence.away(bufnr) or (best_effort and cfg.best_effort.auto and cfg.best_effort.objections == "agent" and not consent) then
       if not consent then entries.note_objection(bufnr or 0, name, input, reason) end
@@ -885,7 +934,8 @@ return function(op, name, input, ctx, info)
       entries.drop_early_verdicts(bufnr or 0)
       approved, failed, cancelled = entries.ask_override(name, input, ctx, reason)
     end
-    local decision = approved and "approved" or (failed and "prompt failed" or "declined")
+    local decision = approved and (allowed and origin == "caller" and "approved before the call" or "approved")
+      or (failed and "prompt failed" or "declined")
     pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, decision)
     if not approved then
       local away_declined = presence.take_declined(ctx)

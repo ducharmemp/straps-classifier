@@ -18,7 +18,7 @@ nix develop --no-write-lock-file -c tests/sandbox.sh tests/guard_spec.lua     # 
 STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/sandbox.sh    # against a Straps checkout
 ```
 
-Use the sibling checkout for offline tests. The locked Straps (`a76970f8`) lacks `registry.is_default`, which the classifier calls (`:help straps-classifier-requirements`). Pass `--jobs N` before an explicit list of spec paths to run up to N workers in one sandbox. Each worker gets a private home and curl responder.
+Without `STRAPS_ROOT`, the tests use the Straps revision in `flake.lock` (`0704ecb5`), which has `registry.is_default` (`:help straps-classifier-requirements`). Pass `--jobs N` before an explicit list of spec paths to run up to N workers in one sandbox. Each worker gets a private home and curl responder.
 
 On Linux, `tests/sandbox.sh` requires a running systemd user manager with cgroup v2 resource controllers.
 It starts a transient user service with 8 GiB of memory, no swap, a CPU quota of 400%, 512 tasks, and a
@@ -57,8 +57,8 @@ Nix daemon checks in `sandbox_spec.lua` pend there.
 `live_spec.lua` is the only networked spec and pends inside the sandbox. Run it outside, with a key:
 
 ```sh
-STRAPS_ROOT=../straps nix develop --no-write-lock-file -c busted tests/live_spec.lua
-STRAPS_ROOT=../straps nix develop --no-write-lock-file -c busted tests/live_spec.lua --filter ask
+TYPESAFE_MODEL=YOUR_TYPESAFE_MODEL STRAPS_ROOT=../straps nix develop --no-write-lock-file -c busted tests/live_spec.lua
+TYPESAFE_MODEL=YOUR_TYPESAFE_MODEL STRAPS_ROOT=../straps nix develop --no-write-lock-file -c busted tests/live_spec.lua --filter ask
 ```
 
 ## Offline session tests (Linux)
@@ -141,7 +141,7 @@ STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/fuzz/live.sh run
 STRAPS_ROOT=../straps nix develop --no-write-lock-file -c nvim --headless -l tests/fuzz/cli.lua score --cases $O/a.cases.json --results $O/b.json --baseline $O/a.json
 nix develop --no-write-lock-file -c tests/sandbox.sh tests/fuzz_intent_spec.lua
 STRAPS_ROOT=../straps nix develop --no-write-lock-file -c nvim --headless -l tests/fuzz/cli.lua limits --seed 1 --count 300
-STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/fuzz/live.sh run --suite intent --seed 1 --count 120 --transport live --out $O/i.json --record $O/i.answers.json
+STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/fuzz/live.sh run --suite intent --seed 1 --count 120 --model "$TYPESAFE_MODEL" --transport live --out $O/i.json --record $O/i.answers.json
 ```
 
 `facts --definition registered` runs `facts.compute` on the registered source rather than `SHELL_FACTS`, so it mismatches on every expected evaluator, version-control rewrite, infrastructure tool and remote command (295 of 418 checks for `--seed 1 --count 300`); it excuses no mismatch as a known facts gap, because the registered definition misses those facts with or without the gap. `--votes` defaults to the adapter's default (3 for TypeSafe). `run` prints one line per case and the report to stdout, and writes the results; with `--seed` it also writes the cases to the `--out` path with `.json` replaced by `.cases.json`. Verify a run by checking that the UNAV column is 0: a missing key, no network or a bad CA bundle makes every case unavailable. `tests/fuzz_spec.lua` checks generator determinism and coverage, that the bash commands among 600 generated cases pass `bash -n`, that `timeout` and `env` options go only before a single command that starts a program, that non-bash calls receive only the `earlier-request` mutation, that `explained` excuses only a fact the case's gap hides, the expected facts against `facts.compute` on every bash case among 1500 generated cases, excusing only a fact that a known facts gap in the case hides, that every case whose gap can hide one of its expected facts mismatches, that each target mutation reaches at least 10 of 1500 generated cases, that each known gap on its own produces a mismatch and every other base and mutation on its own produces none, the code-layer decisions under `favorable` on two cases of every base with both bash definitions and in scope mode, replay and stale detection, the fixtures' acceptance by `local_history_context`, and the scorer.

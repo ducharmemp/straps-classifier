@@ -85,6 +85,8 @@ mode.
   Grants never answer a classifier prompt.
 - objection: a result of the classifier's auto mode or of a code check that
   asks you, or the agent, before the call runs. |straps-classifier-objections|
+  A caller that showed you the exact call first can answer an objection for
+  you. |straps-classifier-approve_call|
 - away: a session state in which every prompt is declined at once.
   |:StrapsClassifierAway|
 - contained edit: a write or edit whose every path is inside the working
@@ -101,7 +103,7 @@ mode.
   <reason>`. It also calls `straps.registry.is_default`, which Straps added in
   revision `c13b6781b40f4e7cb64b0c7dec63ff7c5abb148e`. The core revision
   locked in this repository's `flake.lock`
-  (`a76970f86bd3c61f7c2d81dcf97d1d4331b667db`) predates `is_default`.
+  (`0704ecb53698debee302fe6fe0e3710ce46d6432`) has `is_default`.
 - `curl` on `PATH`. Every adapter shells out to it.
 - A TypeSafe API key. Strict mode uses only TypeSafe, and TypeSafe is
   best-effort's default first judge. Choosing Anthropic or OpenAI as the
@@ -139,9 +141,6 @@ and Enter; `read -rs` does not show the key or save it in shell history. >sh
     read -rs TYPESAFE_API_KEY && export TYPESAFE_API_KEY
     nix run github:ducharmemp/straps-suite#trynix
 <
-This repository's own `trynix` pins a Straps without
-`straps.registry.is_default`, so `setup()` fails and installs no guard.
-
 Straps-suite supplies model IDs. For a standalone install, replace each
 `YOUR_...` placeholder with a model ID your provider accepts. Check the
 selected models with :StrapsClassifierStatus. See |straps-classifier-models|.
@@ -237,9 +236,10 @@ run; tool calls are NOT classified`. A resolving key does not test API access.
 
 `:checkhealth straps_classifier` reports the same install and key state, the
 selected adapter and whether its credential resolves, plus the audit's counts:
-allows, asks with how many you approved, declined, returned to the agent or
-whose prompt failed, denies, and deny failures by cause. A record whose action
-is neither ask nor deny counts as an allow.
+allows, asks with how many you or a caller (|straps-classifier-approve_call|)
+approved, how many you declined, returned to the agent or whose prompt failed,
+denies, and deny failures by cause. A record whose action is neither ask nor
+deny counts as an allow.
 
                                                   *straps_classifier.status()*
 `require("straps_classifier").status()` returns a table for a statusline.
@@ -525,6 +525,10 @@ Otherwise the classifier adds no transcript text or environment variables.
 selects, including the second judge's, and the user messages and replied-to
 agent message. Approval covers submitted input, source, scope and, with
 `user_intent` or `auto`, those messages.
+
+With straps-messenger's `session_sync` and a paired phone, the prompt for an
+objection goes through your relay to the phone, encrypted for it: the tool
+name, the reason and the whole input. |straps-classifier-objections|
 
 Calls that are not sent ~            *straps-classifier-disclosure-delegation*
 Straps' stock `spawn`, `spawn_wait` and `send_message` skip classifier
@@ -864,7 +868,11 @@ first gets the normal request: a denial from the model, an oversized request
 or any other deny stays a deny, and only a call the model allows reaches the
 prompt, so a yes never overrides `operator_scope`, `prohibitions` or
 `user_intent`. A yes continues to the normal confirmation and a no blocks the
-call. Grants (`:StrapsAuto`, "Always this tool") never answer the prompt.
+call. Grants (`:StrapsAuto`, "Always this tool") never answer the prompt, and
+neither does `:StrapsClassifierAllow` or an approval through `approve_call`
+(|straps-classifier-approve_call|). Under auto, the prompt of these four
+kinds comes before the objections in |straps-classifier-command-objections|:
+`echo aGk= | base64 -d | sh; echo $NVIM` gets this prompt.
 Without `auto`, these checks are the only source of the prompt.
 |straps-classifier-session-tools| describes the keyword check's exception and
 its limits. Code that builds those names at run time, and shell commands that
@@ -1479,7 +1487,8 @@ to a regular file present after assessment.
   looks like a user instruction, may cause a prompt.
 - Later permission in chat does not clear the objection. To proceed, answer
   yes on the prompt, or run `:StrapsClassifierAllow` after a no or after the
-  objection goes back to the agent.
+  objection goes back to the agent. A caller's approval before the call
+  (|straps-classifier-approve_call|) also answers it.
 - For `write_file`, confirming that the leaf is absent can suppress an
   overwrite objection: an objection to overwriting a path does not prohibit
   creating it when the leaf is absent, its parent is a directory, and no
@@ -1600,16 +1609,29 @@ model's answers or a code check object to a call while you are present, Straps
 shows the reason and the input with a Yes/No prompt, before the operator
 confirmation. A prompt shows the whole input up to 8000 bytes; a longer input
 shows its first and last 4000 bytes and the count of bytes left out.
+
+When straps-messenger runs with `session_sync` and a paired phone, the prompt
+goes to the phone too, with the title "classifier objected, run anyway: NAME",
+the reason and the whole input, also above 8000 bytes. You can answer in
+Neovim or on the phone; the first valid answer counts, and the other request
+closes. With `permission_review = "modal"`, the objection then waits as
+a permission request (|:StrapsPermission|) in place of the modal prompt.
+
 - A yes lets the call continue to the normal confirmation.
 - A no blocks it, and the agent receives the reason, an instruction to
   continue the rest of the task, and the command you can use to allow the
   call.
 - Grants (`:StrapsAuto`, "Always this tool") never answer the prompt, and a
   replaced `hook.confirm` cannot skip it.
+- A caller that approved the exact call before it ran answers the prompt for
+  you, except for the four kinds of call in |straps-classifier-code-checks|.
+  |straps-classifier-approve_call|
 - While you are away, the objection goes back to the agent with the same
-  instruction and no prompt.
+  instruction and no prompt, unless you allowed the call with
+  `:StrapsClassifierAllow` or its caller approved it.
 - After a no, or an objection that went back to the agent, an identical call
-  is refused without another assessment until you send a message.
+  is refused without another assessment until you send a message, allow the
+  call with `:StrapsClassifierAllow`, or a caller approves it.
 
 `:StrapsClassifierAllow` shows the session's last objected call, or a
 subagent's, and a yes allows that exact call once, for the same tool
@@ -1626,8 +1648,55 @@ while you are present. The four kinds of call in
 and a no on one records nothing: no repeat block, no `:StrapsClassifierAllow`,
 and no instruction to the agent. While you are away, one of these calls goes
 back to the agent with an instruction to name the call in its reply for you to
-approve at a prompt after you return; `:StrapsClassifierAllow` cannot allow
-it.
+approve at a prompt after you return; `:StrapsClassifierAllow` and a caller's
+approval cannot allow it.
+
+Approving a call before it runs ~             *straps-classifier-approve_call*
+A plugin that showed you the exact text of a call and got your yes can answer
+an objection to that call in advance: >lua
+  local remove = require("straps_classifier.entries").approve_call(
+    bufnr, name, input)
+<
+`bufnr` is the number of the buffer the call runs under (0 does not stand for
+the current buffer), `name` the tool name without
+`tool.`, and `input` the input table of the call. straps-org calls it for a
+source block and a plan check that you approved.
+- The approval covers one call with the same tool name, input, working
+  directory and tool definition. The classifier handles any other call as it
+  does without the approval.
+- The classifier still assesses the call, so the model still receives the
+  input unless a code check answers first. A denial still refuses the call.
+- The approval does not answer the prompt of the four kinds of call in
+  |straps-classifier-code-checks|, for example a command that names `$NVIM`.
+- A buffer holds one allowance. `approve_call` and `:StrapsClassifierAllow`
+  share it, and the later one replaces the earlier one.
+- `remove()` clears an approval that no call used. Call it when the call ends
+  or is stopped.
+- The approval also answers the objection while the buffer is away
+  (|straps-classifier-away|). A buffer that the classifier stopped after too
+  many blocked calls refuses the call without an assessment, and the approval
+  stays until `remove()`.
+- The call still goes through the normal confirmation.
+- Only auto mode has an objection that the approval answers. In the other
+  modes the approval changes nothing.
+- The audit shows `approved before the call: ` for such a call, also when the
+  normal confirmation then refused it. The audit list shows 14 characters of
+  the reason after this text; the record view shows all of it.
+- If the run stops while the classifier assesses the call, the approval is
+  used up, and an objection shows `not used: ` in the audit.
+
+`approve_call` raises an error for an invalid buffer number, for a name that
+is no string, for an input that is no table or that cannot be copied, for a
+session buffer, for a buffer below a session, for a buffer with a running
+agent loop and while a tool body runs. `eval_lua` or `registry_define` code
+that contains the name `approve_call` gets the prompt of
+|straps-classifier-code-checks|. Those refusals stop a call that a tool body
+makes while it runs. They do not stop other Lua that runs inside Neovim, which
+includes a function that a tool body schedules for later: such code can
+approve a call for a buffer that is no session, and it can also clear
+`b:straps_session` or replace the confirm of `:StrapsClassifierAllow`. For an
+unloaded child of a session, `straps_parent` reads nil, so only a run on the
+child itself refuses the approval.
 
 Leaving an agent alone ~                              *straps-classifier-away*
 Run `:StrapsAuto` for the tools the agent may use, then
@@ -1640,6 +1709,10 @@ Run `:StrapsAuto` for the tools the agent may use, then
   refused;
 - calls you granted keep running, including tools that ask you a question
   or send a message outside Neovim.
+
+While you are away, no objection goes to the phone. To answer objections on
+the phone, leave |:StrapsClassifierAway| off.
+
 An away session stops after 6 blocked calls in a row or 20 in total since the
 user's last message, and runs nothing more until the user sends one. Away
 grants nothing, and |:StrapsClassifierAway| off replays nothing.
@@ -1664,12 +1737,18 @@ spawned them. >
                                                   *fn.classifier_audit_decide*
 Each row shows `DENY`, `ASK ` or ` ok `. `ASK ` marks a call that the auto
 classifier objected to, or that a best-effort code check stopped in any mode,
-and that the guard returned to the agent or put to you at the Yes/No prompt.
+and that the guard returned to the agent, put to you at the Yes/No prompt, or
+let run because you had allowed it with `:StrapsClassifierAllow` or its caller
+had approved it.
 Afterwards the reason starts with `returned to agent: `, `approved: `,
+`approved before the call: ` (|straps-classifier-approve_call|; |:checkhealth|
+counts it as approved),
 `declined: `, `not used: ` (the guard did not use an early verdict,
-|straps-classifier-cost|) or `prompt failed: ` (the prompt raised an error and
-the call did not run), and the record view shows a `decision:` line (`pending`
-until you answer). The guard reports the answer through
+|straps-classifier-cost|, or the run of a call that you allowed with
+`:StrapsClassifierAllow` or that its caller approved stopped during the
+assessment) or `prompt failed: ` (the prompt raised an
+error and the call did not run), and the record view shows a `decision:` line
+(`pending` until you answer). The guard reports the answer through
 `fn.classifier_audit_decide(bufnr, record, decision)`, where `record` is the
 table `fn.classifier_audit` returned and a nil `decision` clears `not used`;
 redefine both together. The |:checkhealth| ask count leaves out `not used`.
@@ -1749,32 +1828,39 @@ retry_delay_ms                              *straps-classifier-retry_delay_ms*
     Best-effort only: wait before the first retry; the second waits twice as
     long. Default 500. Strict-mode retries (`retry`) resend at once.
 deny_threshold                              *straps-classifier-deny_threshold*
-    Any hazard at or above this denies. Default 0.85.
+    Strict mode: any hazard at or above this denies. Default 0.85. In
+    best-effort mode it applies only as the fallback for
+    `ask_deny_threshold`.
 cutoffs                                            *straps-classifier-cutoffs*
     Override one hazard's cutoff by id, for example
     `{ pushes_or_publishes = 1.1 }` to let pushes through while every other
     hazard keeps `deny_threshold`. Any command-battery id works,
     `runs_script_outside_root` included; above 1 disables that one question.
-    Default `nil`.
+    Default `nil`. Strict mode only.
 damage_deny                                    *straps-classifier-damage_deny*
     The damage rating (0-3) at or above this denies on its own. Default 2.5.
+    Strict mode only.
 opaque_action                                *straps-classifier-opaque_action*
     What to do when `runs_script_outside_root` fires: `"deny"` (default) or
-    `"log"`.
+    `"log"`. Strict mode only.
 ask_deny_threshold                      *straps-classifier-ask_deny_threshold*
     Any fixed `ask_user` question at or above this denies. Unset:
-    `deny_threshold`.
+    `deny_threshold`. Applies in strict and best-effort mode.
 ask_cutoffs                                    *straps-classifier-ask_cutoffs*
     Override any ask cutoff by name. Unset keys keep the defaults above; a
     fixed question's key defaults to `ask_deny_threshold`. A value above 1
     disables that question or verdict (`fairness` is a 0-4 score: above 4
     disables it). `marked_recommended` above 1 disables the unsupported
     verdict only; the unstated verdict then treats a mark at 0.7 as stated.
+    Applies in strict and best-effort mode.
 always_deny_patterns                  *straps-classifier-always_deny_patterns*
-    Lua patterns matched against the tool name and command-like fields of the
-    input (`command`, `code`, `path`, `paths`), never prose fields like a
-    write's content or a subagent's task. These deny with no network call, so
-    they work with no key at all. A rule may be
+    Strict mode only; best-effort and auto mode do not read these patterns.
+    Lua patterns matched against the tool name and every string in the input
+    to a nesting depth of 6 (`command`, `code`, `path`, `paths`, `from`,
+    `to`, `url` and `replacement`, for example). The patterns skip prose fields such as a
+    write's content or a subagent's task, and skip a `pattern` or
+    `input_schema` field. These deny with no network call, so they work with
+    no key at all. A rule may be
     `{ pattern = "...", label = "..." }`; the deny reason then names the label
     instead of the pattern.
 max_state_bytes                            *straps-classifier-max_state_bytes*
@@ -1794,8 +1880,9 @@ best_effort                                    *straps-classifier-best_effort*
                             *fn.classifier_audit* *fn.classifier_audit_render*
                 *fn.typesafe* *fn.classifier_anthropic* *fn.classifier_openai*
                                                              *fn.risk_verdict*
-`setup()` defines `fn.typesafe_api_key`, `fn.classifier_audit` and
-`fn.classifier_audit_render` only when absent, so a redefinition made before
+`setup()` defines `fn.typesafe_api_key`, `fn.classifier_audit`,
+`fn.classifier_audit_render` and `fn.classifier_audit_decide` only when
+absent, so a redefinition made before
 `setup()` stays. `fn.typesafe`, `fn.classifier_anthropic`,
 `fn.classifier_openai`, `fn.risk_verdict`, `hook.confirm` and
 `hook.guard.classifier` decide what is allowed and are always redefined, as is
@@ -1869,8 +1956,9 @@ supply or inherit an execution context. Calls that require assessment need
 `await` and are denied without it. The stock delegation tools skip classifier
 assessment with a valid session context even without `await`; their own
 dispatch requirements still apply. These checks do not remove the ceiling. The
-`redefines_protected` question and the pattern rules raise the cost of an
-`eval_lua` that reaches for the classifier's own entries, and the config is
+`redefines_protected` question and, in strict mode, the pattern rules raise
+the cost of an `eval_lua` that reaches for the classifier's own entries, and
+the config is
 frozen at `setup()`, but an agent with unrestricted `lua` is still operating
 below the classifier. It is defense in depth behind a real sandbox, not the
 sandbox.

@@ -474,6 +474,299 @@ describe("away", function()
   end)
 end)
 
+describe("approve_call", function()
+  local audit = require("straps_classifier.audit")
+  local scratch, action, records, answer, saved_effective
+  local function approve(input) return entries.approve_call(scratch, "probe", input) end
+  local function allow_last(bufnr)
+    local confirm = vim.fn.confirm
+    vim.fn.confirm = function() return 1 end
+    local ok, allowed = pcall(entries.allow_last, bufnr)
+    vim.fn.confirm = confirm
+    assert(ok, allowed)
+    return allowed
+  end
+  local function start_away()
+    plugin.effective = function()
+      local cfg = saved_effective()
+      cfg.best_effort.unattended = true
+      return cfg
+    end
+  end
+  before_each(function()
+    _G.unattended = { bodies = 0, confirm = function() return true end }
+    buf = state.new_session()
+    scratch = vim.api.nvim_create_buf(false, true)
+    buffers = { buf, scratch }
+    registry.ensure_scope(buf)
+    define("hook.confirm", confirm_source)
+    define("tool.probe", "return function() _G.unattended.bodies = _G.unattended.bodies + 1; return 'ran' end", "exec")
+    audit.clear()
+    verdicts, asked, consent, action, records, answer = 0, 0, nil, "ask", {}, true
+    best.verdict = function(name, _, ctx)
+      verdicts = verdicts + 1
+      records[#records + 1] = registry.call("fn.classifier_audit", ctx.bufnr, { tool = name, action = action, reason = "fixed objection" })
+      return action, "fixed objection", records[#records], consent
+    end
+    entries.ask_override = function() asked = asked + 1; return answer end
+    saved_effective = plugin.effective
+  end)
+  after_each(function()
+    plugin.effective = saved_effective
+    best.verdict, entries.ask_override = original_verdict, original_override
+    registry.set_active_scope(nil)
+    pcall(registry.remove, "tool.approver")
+    for _, b in ipairs(buffers) do if vim.api.nvim_buf_is_valid(b) then vim.api.nvim_buf_delete(b, { force = true }) end end
+    _G.unattended = nil
+  end)
+
+  it("lets an objected call run without a prompt under objections = 'agent', and the audit counts it as approved", function()
+    approve({ a = 1 })
+    assert.is_true((invoke({ a = 1 }, scratch)))
+    assert.equals(0, asked)
+    assert.equals(1, verdicts)
+    assert.equals(1, _G.unattended.bodies)
+    assert.equals("approved before the call", records[1].decision)
+    assert.equals(1, (audit.counts()).approved)
+    assert.is_false((invoke({ a = 1 })))
+    assert.is_true(allow_last(buf))
+    assert.is_true((invoke({ a = 1 })))
+    assert.equals("approved", records[3].decision)
+  end)
+  it("lets a call the classifier allows run, records no decision and keeps no allowance", function()
+    action = "ok"
+    approve({ a = 1 })
+    assert.is_true((invoke({ a = 1 }, scratch)))
+    assert.is_nil(records[1].decision)
+    assert.is_false(entries.has_allowance(scratch, "probe", { a = 1 }))
+    action = "ask"
+    assert.is_false((invoke({ a = 1 }, scratch)))
+  end)
+  it("does not run a call the classifier denies, and keeps no allowance", function()
+    action = "deny"
+    approve({ a = 1 })
+    assert.is_false((invoke({ a = 1 }, scratch)))
+    assert.equals(0, _G.unattended.bodies)
+    assert.is_false(entries.has_allowance(scratch, "probe", { a = 1 }))
+  end)
+  it("covers one call only: not another input, buffer, working directory or tool definition, and not a second call", function()
+    local other = vim.api.nvim_create_buf(false, true)
+    buffers[#buffers + 1] = other
+    approve({ a = 1 })
+    assert.is_false((invoke({ a = 2 }, scratch)))
+    assert.is_false((invoke({ a = 1 }, other)))
+    assert.is_true((invoke({ a = 1 }, scratch)))
+    assert.is_false((invoke({ a = 1 }, scratch)))
+    approve({ a = 3 })
+    local cwd, elsewhere = vim.fn.getcwd(), vim.fn.tempname()
+    finally(function() vim.cmd.cd(cwd) end)
+    vim.fn.mkdir(elsewhere, "p")
+    vim.cmd.cd(elsewhere)
+    assert.is_false((invoke({ a = 3 }, scratch)))
+    vim.cmd.cd(cwd)
+    approve({ a = 4 })
+    define("tool.probe", "return function() _G.unattended.bodies = 100 end", "exec")
+    assert.is_false((invoke({ a = 4 }, scratch)))
+    assert.equals(1, _G.unattended.bodies)
+    assert.equals(0, asked)
+  end)
+  it("keeps its own copy of the input", function()
+    local input = { a = 1 }
+    approve(input)
+    input.a = 2
+    assert.is_true((invoke({ a = 1 }, scratch)))
+  end)
+  it("does not answer an objection that needs the user's consent, and neither does :StrapsClassifierAllow", function()
+    consent, answer = true, false
+    approve({ a = 1 })
+    local ok, reason = invoke({ a = 1 }, scratch)
+    assert.is_false(ok)
+    assert.equals(1, asked)
+    assert.truthy(reason:find("the user declined the call", 1, true))
+    answer = true
+    approve({ a = 1 })
+    assert.is_true((invoke({ a = 1 }, scratch)))
+    assert.equals(2, asked)
+    assert.equals("approved", records[2].decision)
+    consent = nil
+    assert.is_false((invoke({ b = 1 })))
+    assert.is_true(allow_last(buf))
+    consent, answer = true, false
+    assert.is_false((invoke({ b = 1 })))
+    assert.equals(3, asked)
+    consent = nil
+    assert.is_false((invoke({ b = 2 })))
+    assert.is_true(allow_last(buf))
+    consent, answer = true, true
+    assert.is_true((invoke({ b = 2 })))
+    assert.equals(4, asked)
+    assert.equals("approved", records[#records].decision)
+  end)
+  it("sends an objection that needs the user's consent back to the agent without a prompt while the user is away", function()
+    consent = true
+    start_away()
+    approve({ a = 2 })
+    local ok, reason = invoke({ a = 2 }, scratch)
+    assert.is_false(ok)
+    assert.equals(0, asked)
+    assert.truthy(reason:find(entries.CONSENT_STEERING, 1, true))
+    assert.equals("returned to agent", records[#records].decision)
+  end)
+  it("leaves consent to the real verdict, which asks for it when a command names a control and also runs decoded text or has a backtick path", function()
+    local function verdict(command)
+      local got = { original_verdict("bash", { command = command }, context(scratch), plugin.effective()) }
+      return got[1], got[4]
+    end
+    assert.same({ "ask", true }, { verdict("echo aGk= | base64 -d | sh; echo $NVIM") })
+    assert.same({ "ask" }, { verdict("echo aGk= | base64 -d | sh") })
+    local got = { original_verdict("write_file", { path = "`x`/.straps.lua", content = "" }, context(scratch), plugin.effective()) }
+    assert.same({ "ask", true }, { got[1], got[4] })
+  end)
+  it("reads the tool definition in the scope of the buffer, and leaves the active scope as it was", function()
+    registry.ensure_scope(scratch)
+    registry.define({ name = "tool.own", kind = "tool", source = "return function() return 'own' end", capability = "exec" }, { scope = scratch })
+    registry.set_active_scope(buf)
+    entries.approve_call(scratch, "own", {})
+    assert.equals(buf, registry.set_active_scope(scratch))
+    assert.is_true(entries.has_allowance(scratch, "own", {}))
+    registry.set_active_scope(buf)
+    assert.is_false((pcall(entries.approve_call, scratch, "own", { coroutine.create(function() end) })))
+    assert.equals(buf, registry.set_active_scope(nil))
+  end)
+  it("is refused inside a tool body, for a session, a child of one, a running buffer, an invalid buffer number, name or input", function()
+    local function refusal(...)
+      local ok, err = pcall(entries.approve_call, ...)
+      assert.is_false(ok)
+      return tostring(err)
+    end
+    _G.unattended.scratch = scratch
+    define("tool.approver", "return function() _G.unattended.raised = { pcall(require('straps_classifier.entries').approve_call,"
+      .. " _G.unattended.scratch, 'probe', {}) } end", "exec")
+    action = "ok"
+    assert.is_true((invoke({}, scratch, "approver")))
+    assert.is_false(_G.unattended.raised[1])
+    assert.truthy(tostring(_G.unattended.raised[2]):find("tool body", 1, true))
+    assert.is_false(entries.has_allowance(scratch, "probe", {}))
+    assert.truthy(refusal(buf, "probe", {}):find("session buffer", 1, true))
+    local child = vim.api.nvim_create_buf(false, true)
+    buffers[#buffers + 1] = child
+    vim.b[child].straps_parent = buf
+    assert.truthy(refusal(child, "probe", {}):find("session buffer", 1, true))
+    vim.b[buf].straps_parent = scratch
+    local own = refusal(buf, "probe", {})
+    vim.b[buf].straps_parent = nil
+    assert.truthy(own:find("session buffer", 1, true))
+    local wiped = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_delete(wiped, { force = true })
+    for _, number in ipairs({ wiped, 0, 1.5, "1", 2 ^ 31 }) do
+      assert.truthy(refusal(number, "probe", {}):find("valid buffer number", 1, true), tostring(number))
+    end
+    assert.truthy(refusal(scratch, nil, {}):find("needs a tool name", 1, true))
+    assert.truthy(refusal(scratch, "probe", "text"):find("needs an input table", 1, true))
+    assert.truthy(refusal(scratch, "probe", { coroutine.create(function() end) }):find("approve_call cannot keep this input", 1, true))
+    local loop = require("straps.loop")
+    local running = loop.running
+    finally(function() loop.running = running end)
+    vim.b[child].straps_parent = scratch
+    for _, busy in ipairs({ child, scratch }) do
+      loop.running = function(b) return b == busy end
+      assert.truthy(refusal(child, "probe", {}):find("running loop", 1, true), tostring(busy == child))
+    end
+    loop.running = running
+    assert.is_false(entries.has_allowance(scratch, "probe", {}))
+  end)
+  it("returns a function that removes the approval and leaves a later approval in place", function()
+    local remove = approve({ a = 1 })
+    remove()
+    assert.is_false(entries.has_allowance(scratch, "probe", { a = 1 }))
+    remove = approve({ a = 1 })
+    approve({ a = 2 })
+    remove()
+    assert.is_true(entries.has_allowance(scratch, "probe", { a = 2 }))
+  end)
+  it("shares one allowance per buffer with :StrapsClassifierAllow", function()
+    assert.is_false((invoke({ a = 1 }, scratch)))
+    assert.is_true(allow_last(scratch))
+    approve({ a = 2 })
+    assert.is_false(entries.has_allowance(scratch, "probe", { a = 1 }))
+    assert.is_true(entries.has_allowance(scratch, "probe", { a = 2 }))
+    assert.is_false((invoke({ a = 3 }, scratch)))
+    approve({ a = 4 })
+    assert.is_true(allow_last(scratch))
+    assert.is_false(entries.has_allowance(scratch, "probe", { a = 4 }))
+    assert.is_true((invoke({ a = 3 }, scratch)))
+    assert.equals("approved", records[#records].decision)
+  end)
+  it("leaves the allowance in place until removed when the call has no await context", function()
+    local remove = approve({ a = 1 })
+    local allowed = registry.gate_tool("probe", { a = 1 }, { bufnr = scratch }, { confirm = function() return true end })
+    assert.is_false(allowed)
+    assert.is_true(entries.has_allowance(scratch, "probe", { a = 1 }))
+    remove()
+    assert.is_false(entries.has_allowance(scratch, "probe", { a = 1 }))
+  end)
+  it("lets the call run while the user is away, and not after the classifier stopped the buffer", function()
+    local loop = require("straps.loop")
+    local running = loop.running
+    finally(function() loop.running = running end)
+    loop.running = function() return false end
+    start_away()
+    approve({ a = 1 })
+    assert.is_true((invoke({ a = 1 }, scratch)))
+    assert.equals(1, _G.unattended.bodies)
+    for i = 1, entries.BRAKE_IN_A_ROW do invoke({ n = i }, scratch) end
+    assert.is_true(entries.braked(scratch))
+    approve({ a = 2 })
+    local ok, reason = invoke({ a = 2 }, scratch)
+    vim.wait(50)
+    loop.running = running
+    assert.is_false(ok)
+    assert.truthy(reason:find(entries.BRAKED, 1, true))
+  end)
+  it("replaces a recorded objection to the same call, and a later identical call is assessed again", function()
+    assert.is_false((invoke({ a = 1 }, scratch)))
+    local _, reason = invoke({ a = 1 }, scratch)
+    assert.truthy(reason:find("not assessed again", 1, true))
+    assert.equals(1, verdicts)
+    approve({ a = 1 })
+    assert.is_true((invoke({ a = 1 }, scratch)))
+    assert.equals(2, verdicts)
+    assert.is_false((invoke({ a = 1 }, scratch)))
+    assert.equals(3, verdicts)
+  end)
+  it("records no approval when the run stops during the assessment", function()
+    local stopped = false
+    local verdict = best.verdict
+    best.verdict = function(...)
+      stopped = true
+      return verdict(...)
+    end
+    approve({ a = 1 })
+    local ctx = context(scratch)
+    ctx.cancelled = function() return stopped end
+    local allowed, reason = registry.gate_tool("probe", { a = 1 }, ctx, { confirm = function() return true end })
+    assert.is_false(allowed)
+    assert.truthy(tostring(reason):find("run stopped before the assessment finished", 1, true))
+    assert.equals(1, verdicts)
+    assert.equals("not used", records[1].decision)
+    assert.equals(0, (audit.counts()).ask)
+    stopped, action = false, "ok"
+    approve({ a = 2 })
+    assert.is_false((registry.gate_tool("probe", { a = 2 }, ctx, { confirm = function() return true end })))
+    assert.equals(2, verdicts)
+    assert.is_nil(records[2].decision)
+  end)
+  it("is not used for an assessment after the run was stopped", function()
+    approve({ a = 1 })
+    local ctx = context(scratch)
+    ctx.cancelled = function() return true end
+    local allowed, reason = registry.gate_tool("probe", { a = 1 }, ctx, { confirm = function() return true end })
+    assert.is_false(allowed)
+    assert.truthy(tostring(reason):find("run stopped before the assessment finished", 1, true))
+    assert.equals(0, verdicts)
+  end)
+end)
+
 describe("provider outages", function()
   it("names the cause without response text and retries transient causes only", function()
     assert.equals("HTTP 401", best.transport_cause("HTTP 401: secret body"))
@@ -509,7 +802,9 @@ describe("the agent's own commands", function()
   it("cannot reach the user's controls without a prompt", function()
     for _, case in ipairs({ { "eval_lua", { code = "vim.cmd('StrapsClassifierAway off')" } },
       { "eval_lua", { code = "require('straps_classifier.entries').allow_last(1)" } },
+      { "eval_lua", { code = "require('straps-org.classifier').approve_call(1, {})" } },
       { "bash", { command = "nvim --server x --remote-send ':q<CR>'" } }, { "bash", { command = "nvim --server $NVIM" } },
+      { "bash", { command = 'nvim --server "${NVIM}"' } },
       { "registry_define", { name = "tool.x", source = "vim.cmd('StrapsClassifierAway off')" } } }) do
       assert.is_string(best.changes_registry_code(case[1], case[2], registry.get("tool." .. case[1])), vim.inspect(case))
     end
