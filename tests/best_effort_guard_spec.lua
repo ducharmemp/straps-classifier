@@ -294,6 +294,82 @@ describe("auto objections", function()
   end)
 end)
 
+describe("a check the classifier could not finish", function()
+  local presence = require("straps_classifier.presence")
+  local answer, prompts, original_confirm
+  before_each(function()
+    answer, prompts, original_confirm = 1, 0, vim.fn.confirm
+    fixture.action, fixture.record, fixture.decisions = "ask", { seq = 7 }, {}
+    define("fn.classifier_audit_decide", "return function(_, _, decision, prompted) table.insert(_G.best_guard.decisions, { decision, prompted }) end")
+    best_effort.verdict = function()
+      fixture.calls = fixture.calls + 1
+      return fixture.action, "second judge unavailable", fixture.record, nil, true
+    end
+    vim.fn.confirm = function()
+      prompts = prompts + 1
+      return answer
+    end
+    straps.config.permission_review = "modal"
+  end)
+  after_each(function()
+    vim.fn.confirm = original_confirm
+    straps.config.permission_review = "deferred"
+    if presence.away(buf) then presence.set(buf, false) end
+  end)
+  it("runs after a yes, blocks after a no, and assesses a retry again", function()
+    expect(invoke(nil, { value = "a" }), true)
+    answer = 2
+    local ok, reason = invoke(nil, { value = "b" })
+    expect(ok, false)
+    expect(tostring(reason):find("second judge unavailable; the user declined the call. " .. entries.DECLINED_STEERING, 1, true) ~= nil, true)
+    expect(#entries.recent_objections(buf), 0)
+    invoke(nil, { value = "b" })
+    expect({ fixture.calls, prompts, fixture.bodies }, { 3, 3, 1 })
+    expect(fixture.decisions, { { "approved", true }, { "declined", true }, { "declined", true } })
+  end)
+  it("adds the instruction for a declined call only after a no to an unfinished check", function()
+    local override = entries.ask_override
+    entries.ask_override = function() return false, true end
+    local _, reason = invoke(nil, { value = "a" })
+    entries.ask_override = override
+    expect(reason, "blocked by hook.guard.classifier: classifier: second judge unavailable; the prompt could not be shown")
+    entries.ask_override = function() return false, false, true end
+    _, reason = invoke(nil, { value = "a" })
+    entries.ask_override = override
+    expect(tostring(reason):find("second judge unavailable; the run stopped before the user answered", 1, true) ~= nil, true)
+    best_effort.verdict = function() return "ask", "needs consent", fixture.record, true end
+    answer = 2
+    _, reason = invoke(nil, { value = "a" })
+    expect(tostring(reason):find("needs consent; the user declined the call", 1, true) ~= nil, true)
+    expect(tostring(reason):find(entries.DECLINED_STEERING, 1, true), nil)
+  end)
+  it("prompts despite an allowance", function()
+    answer = 2
+    entries.note_objection(buf, "best_probe", { value = "a" }, "earlier objection")
+    vim.fn.confirm = function() return 1 end
+    expect(entries.allow_last(buf), true)
+    vim.fn.confirm = function() prompts = prompts + 1; return answer end
+    expect(invoke(nil, { value = "a" }), false)
+    expect(prompts, 1)
+    local plain = vim.api.nvim_create_buf(false, true)
+    buffers[#buffers + 1] = plain
+    registry.ensure_scope(plain, buf)
+    entries.approve_call(plain, "best_probe", { value = "b" })
+    expect(invoke(nil, { value = "b" }, plain), false)
+    expect(prompts, 2)
+  end)
+  it("denies while the user is away and records no objection", function()
+    straps.config.permission_review = "deferred"
+    presence.set(buf, true)
+    local ok, reason = invoke(nil, { value = "a" })
+    expect(ok, false)
+    expect(tostring(reason):find(entries.CONSENT_STEERING, 1, true) ~= nil, true)
+    expect(prompts, 0)
+    expect(#entries.recent_objections(buf), 0)
+    expect(fixture.decisions, { { "returned to agent", false } })
+  end)
+end)
+
 describe("original eval_lua literal returns", function()
   local code = "return 'registry define 42'"
   local objection = "this Lua code defines or removes registry entries outside registry_define"
@@ -571,6 +647,7 @@ describe("session transcripts", function()
     vim.fn.mkdir(base .. "/work/a", "p")
     vim.uv.fs_symlink(base .. "/sessions", base .. "/work/link")
     finally(function()
+      vim.env.CLASSIFIER_LONG = nil
       vim.uv.fs_readlink = readlink
       vim.cmd.cd(vim.fn.fnameescape(here))
       straps.config.session_dir = configured
@@ -605,14 +682,18 @@ describe("session transcripts", function()
     vim.fn.mkdir(base .. "/sessions/sub")
     vim.uv.fs_symlink(base .. "/sessions/sub", base .. "/work/sub")
     vim.env.CLASSIFIER_LONG = ("./"):rep(2030)
-    finally(function() vim.env.CLASSIFIER_LONG = nil end)
     local near = vim.env.CLASSIFIER_LONG .. "sub/../near/a.md"
     expect(#near < 4096 and #base + #near > 4096, true)
     count(near, 3 * depth + 6)
     for _, path in ipairs({ near, "$CLASSIFIER_LONG/sub/../near/a.md" }) do
       expect(best_effort.touches_session("write_file", { path = path }), true)
     end
-    registry.call("tool.write_file", { path = near, content = "x\n" }, context(buf))
+    local written, problem = pcall(registry.call, "tool.write_file", { path = near, content = "x\n" }, context(buf))
+    expect(written, false)
+    assert.matches("E739", problem)
+    expect(vim.fn.filereadable(base .. "/sessions/near/a.md"), 0)
+    vim.fn.mkdir(base .. "/sessions/near")
+    assert(io.open(near, "w")):close()
     expect(vim.fn.filereadable(base .. "/sessions/near/a.md"), 1)
     expect(paths.follow_links(base .. "/work/gone/../link/../x"), base .. "/x")
     expect(best_effort.touches_session("write_file", { path = base .. "/sessions/" .. ("k/"):rep(2500) .. "a.md" }), true)
@@ -632,6 +713,7 @@ describe("session transcripts", function()
     local configured = straps.config.session_dir
     finally(function()
       vim.cmd.cd(vim.fn.fnameescape(before))
+      vim.fn.system({ "rm", "-rf", base })
       straps.config.session_dir = configured
     end)
     straps.config.session_dir = base .. "/sessions"
@@ -655,7 +737,11 @@ describe("session transcripts", function()
     expect(best_effort.touches_session("write_file", { path = deep .. "link/a.md" }), true)
     expect(best_effort.touches_session("read_file", { path = deep .. "link/a.md" }), false)
     expect(best_effort.touches_session("write_file", { path = step .. "/plain.md" }), false)
-    registry.call("tool.write_file", { path = deep .. "link/a.md", content = "x\n" }, context(buf))
+    local written, problem = pcall(registry.call, "tool.write_file", { path = deep .. "link/a.md", content = "x\n" }, context(buf))
+    expect(written, false)
+    assert.matches("E739", problem)
+    expect(vim.fn.filereadable(base .. "/sessions/a.md"), 0)
+    assert(io.open(deep .. "link/a.md", "w")):close()
     expect(vim.fn.filereadable(base .. "/sessions/a.md"), 1)
   end)
   it("denies redefining ask_user without asking the model", function()

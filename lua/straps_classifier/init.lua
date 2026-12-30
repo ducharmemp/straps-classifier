@@ -29,6 +29,7 @@ M.config = {
   max_state_bytes = 4000,
   ask_state_bytes = 16000,
   audit_limit = 500,
+  prompt_log = true,
   on_verdict = nil,
 }
 
@@ -239,11 +240,11 @@ function M.status_report()
   end
   local judge = s.second_judge
   if judge and not judge.model then
-    lines[#lines + 1] = "2nd judge: " .. judge.error .. "; risky calls are denied"
+    lines[#lines + 1] = "2nd judge: " .. judge.error .. "; " .. require("straps_classifier.second_judge").WITHOUT_ANSWER
     level = math.max(level, vim.log.levels.WARN)
   elseif judge then
-    lines[#lines + 1] = "2nd judge: " .. judge.name .. " (" .. judge.model .. ")" .. (judge.api_key and "" or "; NO LOGIN: risky calls are denied. "
-      .. "Log in with :StrapsLogin " .. judge.name .. " or set best_effort.second_judge = false")
+    lines[#lines + 1] = "2nd judge: " .. judge.name .. " (" .. judge.model .. ")" .. (judge.api_key and "" or "; NO LOGIN: "
+      .. require("straps_classifier.second_judge").WITHOUT_ANSWER .. ". Log in with :StrapsLogin " .. judge.name .. " or set best_effort.second_judge = false")
     if not judge.api_key then level = math.max(level, vim.log.levels.WARN) end
   end
   return lines, level, s

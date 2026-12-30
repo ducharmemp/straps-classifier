@@ -284,11 +284,8 @@ return function(payload, ctx, spec, encoded)
         vim.trim(tostring(res.stderr or "")):sub(1, 200)), true
     end
     status = tonumber(status) or 0
-    if status == 429 or status == 529 or status >= 500 then
-      return nil, ("HTTP %d"):format(status), true
-    end
     if status < 200 or status >= 300 then
-      return nil, ("HTTP %d: %s"):format(status, vim.trim(payload_text):sub(1, 200))
+      return nil, require("straps_classifier.adapter").http_error(status, payload_text, true), status == 429 or status >= 500
     end
     local ok_decode, decoded = pcall(vim.json.decode, payload_text)
     if not ok_decode or type(decoded) ~= "table" or type(decoded.answers) ~= "table" then
@@ -359,7 +356,7 @@ return function(payload, ctx, spec, encoded)
   local status = out:match("\n(%d%d%d)%s*$")
   local text = status and out:sub(1, #out - #status - 1) or out
   status = tonumber(status) or 0
-  if status < 200 or status >= 300 then return nil, ("HTTP %d"):format(status) end
+  if status < 200 or status >= 300 then return nil, adapter.http_error(status, text) end
   local ok_decode, decoded = pcall(vim.json.decode, text)
   if not ok_decode then return nil, "unparseable response" end
   return adapter.anthropic_response(decoded, payload.questions)
@@ -422,7 +419,7 @@ return function(payload, ctx, spec, encoded)
   local status = out:match("\n(%d%d%d)%s*$")
   local text = status and out:sub(1, #out - #status - 1) or out
   status = tonumber(status) or 0
-  if status < 200 or status >= 300 then return nil, ("HTTP %d"):format(status) end
+  if status < 200 or status >= 300 then return nil, adapter.http_error(status, text) end
   return adapter.openai_response(adapter.openai_final_event(text), payload.questions)
 end
 ]==],
@@ -456,26 +453,30 @@ end
   registry.define_default({
     name = "fn.classifier_audit_decide",
     kind = "fn",
-    doc = "Record the decision about a classifier objection: (bufnr, record, decision) -> record | nil."
+    doc = "Record the decision about a classifier objection: (bufnr, record, decision, prompted) -> record | nil."
       .. " record is the table fn.classifier_audit returned for the objected call; decision is 'approved', 'approved before the call',"
-      .. " 'declined', 'prompt failed', 'returned to agent' or 'not used' (an early verdict the guard has not used, or an approved call whose"
-      .. " run stopped during the assessment); nil clears it. Redefine together with fn.classifier_audit.",
+      .. " 'declined', 'prompt failed', 'returned to agent' or 'not used' (an early verdict the guard has not used, an approved call whose"
+      .. " run stopped during the assessment, or a prompt that closed because the run stopped); nil clears it. prompted is true when the guard opened a prompt."
+      .. " This function also writes the prompt log, so a redefinition that does not call the audit module writes none. Redefine together with fn.classifier_audit.",
     source = [==[
-return function(bufnr, record, decision)
-  return require("straps_classifier.audit").decide(bufnr, record, decision)
+return function(bufnr, record, decision, prompted)
+  return require("straps_classifier.audit").decide(bufnr, record, decision, prompted)
 end
 ]==],
   })
 
   -- ── fn.risk_verdict ───────────────────────────────────────────────────────
   -- Local rules, then one TypeSafe request, then policy. Fails closed: every
-  -- path that cannot produce an answer returns "deny" with the cause.
+  -- path that cannot produce an answer returns "deny" with the cause, except a
+  -- failed second judge in auto mode, which asks the user.
   registry.define({
     name = "fn.risk_verdict",
     kind = "fn",
     doc = "Classify one tool call. (name, input, ctx) -> action ('deny'|'ok'|'ask'),"
-      .. " reason, audit record (the table fn.classifier_audit returned, when it has a seq). Fails closed:"
-      .. " no key, HTTP error, timeout, unparseable response, or no ctx to await on all return 'deny'.",
+      .. " reason, audit record (the table fn.classifier_audit returned, when it has a seq), consent, unfinished."
+      .. " consent and unfinished mark an 'ask' that an allowance does not answer. Fails closed:"
+      .. " no key, HTTP error, timeout, unparseable response, or no ctx to await on all return 'deny'."
+      .. " In auto mode, a second judge that gives no answer returns 'ask' with unfinished, or 'deny' when the user cannot answer.",
     source = [==[
 return function(name, input, ctx)
   local plugin = require("straps_classifier")
@@ -509,6 +510,7 @@ return function(name, input, ctx)
     })
     if type(cfg.on_verdict) == "function" then
       local snapshot = vim.deepcopy(rec)
+      snapshot.failure_detail = nil
       vim.schedule(function() pcall(cfg.on_verdict, snapshot) end)
     end
     return action, reason, type(stored) == "table" and type(stored.seq) == "number" and stored or nil
@@ -546,7 +548,9 @@ return function(name, input, ctx)
   if not answers then
     local missing = adapter.missing_credential(err)
     adapter.notify_missing_credential(missing)
-    return finish("deny", missing or tostring(err), { failure = tostring(err), state = state })
+    local cause = require("straps_classifier.best_effort").transport_cause(err)
+      or (ok_call and tostring(err) or "the transport raised an error")
+    return finish("deny", missing or cause, { failure = cause, failure_detail = adapter.clean_detail(tostring(err)), state = state })
   end
 
   local action, reason = policy.route(answers, cfg, state.capability, kind, labels)
@@ -623,26 +627,28 @@ end
 
 local PREVIEW_LIMIT = 8000
 
-local function preview_text(reason, input)
+local function preview_text(message, input)
   local shown = vim.inspect(input)
   if #shown > PREVIEW_LIMIT then
     shown = ("[input is %d bytes; showing the first and last %d]\n"):format(#shown, PREVIEW_LIMIT / 2)
       .. shown:sub(1, PREVIEW_LIMIT / 2) .. "\n[... " .. (#shown - PREVIEW_LIMIT) .. " bytes not shown ...]\n" .. shown:sub(-PREVIEW_LIMIT / 2)
   end
-  return "classifier objection: " .. tostring(reason) .. "\n\n" .. shown
+  return message .. "\n\n" .. shown
 end
 
---- Ask the user whether to run a call the auto classifier objected to or a best-effort code check stopped.
---- Grants never answer this prompt; only a yes runs the call. The guard does not call this function for an allowance whose
---- objection needs no consent.
-function M.ask_override(name, input, ctx, reason)
-  local preview = preview_text(reason, input)
+--- Ask the user whether to run a call the auto classifier objected to, a best-effort code check stopped, or the second
+--- judge could not check (`unfinished`). Grants never answer this prompt; only a yes runs the call. The guard does not call
+--- this function for an allowance whose objection needs no consent.
+function M.ask_override(name, input, ctx, reason, unfinished)
+  local preview = preview_text((unfinished and "classifier check not finished: " or "classifier objection: ") .. tostring(reason)
+    .. ".\nYes continues to the normal permission check. No blocks the call.", input)
+  local stopped = unfinished and "the classifier could not finish checking " or "the classifier objected to "
   local function present()
     return require("straps.attention").prompt(ctx, "permission", vim.fn.confirm,
-      "straps: the classifier objected to " .. tostring(name) .. ". Run it anyway?\n" .. preview, "&Yes\n&No", 2)
+      "straps: " .. stopped .. tostring(name) .. ". Run it anyway?\n" .. preview, "&Yes\n&No", 2)
   end
   local spec = { relay = true, arguments = input, name = tostring(name),
-    title = "classifier objected, run anyway: " .. tostring(name), preview = preview,
+    title = (unfinished and "classifier check not finished, run anyway: " or "classifier objected, run anyway: ") .. tostring(name), preview = preview,
     choices = { { label = "yes", key = "y", index = 1 }, { label = "no", key = "n", index = 2 } } }
   local ok, choice = pcall(require("straps_classifier.presence").declinable, ctx, function()
     return require("straps.dock").confirm(ctx, present, spec)
@@ -739,7 +745,9 @@ function M.allow_last(bufnr)
     vim.notify("straps_classifier: no objection to allow in this session", vim.log.levels.WARN)
     return false
   end
-  local choice = vim.fn.confirm("straps: allow this call once?\n" .. preview_text(objection.reason, objection.input), "&Yes\n&No", 2)
+  local choice = vim.fn.confirm("straps: allow this call once?\n" .. preview_text("classifier objection: " .. tostring(objection.reason)
+    .. ".\nYes allows it once when the agent makes the same call again; the normal permission check still applies. No changes nothing.",
+    objection.input), "&Yes\n&No", 2)
   if choice ~= 1 then return false end
   objections[owner] = vim.tbl_filter(function(entry) return entry ~= objection end, objections[owner] or {})
   allowances[owner] = objection
@@ -748,7 +756,7 @@ end
 
 --- Approve one call before it runs, for a caller whose user approved the exact text: (bufnr, name, input) -> remove.
 --- An "ask" verdict for the same tool, input, working directory and tool definition then runs without the prompt.
---- A "deny" verdict still refuses, and an "ask" that needs the user's consent still prompts. The buffer holds one
+--- A "deny" verdict still refuses. An "ask" that needs the user's consent, or that a failed second judge caused, still prompts. The buffer holds one
 --- allowance, shared with :StrapsClassifierAllow. remove() clears an unused approval. Raises for an invalid buffer
 --- number, a name that is no string, an input that is no table or cannot be copied, a session, a child of a session, a buffer
 --- with a running loop, and while a tool body runs.
@@ -823,6 +831,7 @@ end
 
 local NOT_RUN = "The call did not run. Do not retry it, reword it or reach the same effect another way. Continue the rest of the task."
 M.STEERING = NOT_RUN .. " If the task cannot finish without this call, name the exact call in your reply; the user can allow it with :StrapsClassifierAllow."
+M.DECLINED_STEERING = NOT_RUN
 M.CONSENT_STEERING = NOT_RUN .. " If the task cannot finish without this call, name the exact call in your reply; it needs the user's yes on a prompt"
   .. " after the user returns and sends a message."
 M.AWAY_QUESTION = "the user is away and cannot answer. Decide what the user's messages already settle, continue the work that does not"
@@ -841,7 +850,7 @@ function M.register_guard()
     kind = "hook",
     doc = "straps_classifier: classify tool calls except stock spawn, spawn_wait and send_message."
       .. " Block deny verdicts and ask about ask verdicts (an auto objection or a best-effort code check)."
-      .. " An allowance from :StrapsClassifierAllow or approve_call answers an ask that needs no consent."
+      .. " An allowance from :StrapsClassifierAllow or approve_call answers an ask that needs no consent and has a finished check."
       .. " Store ok for the confirm chain, which preserves the operator's decision."
       .. " Calls requiring assessment need an await context.",
     source = [==[
@@ -905,11 +914,11 @@ return function(op, name, input, ctx, info)
   if allowance and ctx.cancelled and ctx.cancelled() then
     return false, "classifier: run stopped before the assessment finished"
   end
-  local action, reason, record, consent
+  local action, reason, record, consent, unfinished
   if verdict then
-    action, reason, record, consent = unpack(verdict, 2, verdict.n)
+    action, reason, record, consent, unfinished = unpack(verdict, 2, verdict.n)
   else
-    action, reason, record, consent = registry.call("fn.risk_verdict", name, input, ctx)
+    action, reason, record, consent, unfinished = registry.call("fn.risk_verdict", name, input, ctx)
   end
   if allowance and ctx.cancelled and ctx.cancelled() then
     if action == "ask" then pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, "not used") end
@@ -922,32 +931,35 @@ return function(op, name, input, ctx, info)
 
   if action == "ask" then
     local approved, failed, cancelled
-    local allowed = allowance and not consent
+    local needs_user = consent or unfinished
+    local allowed = allowance and not needs_user
     if allowed then
       approved = true
-    elseif presence.away(bufnr) or (best_effort and cfg.best_effort.auto and cfg.best_effort.objections == "agent" and not consent) then
-      if not consent then entries.note_objection(bufnr or 0, name, input, reason) end
-      pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, "returned to agent")
+    elseif presence.away(bufnr) or (best_effort and cfg.best_effort.auto and cfg.best_effort.objections == "agent" and not needs_user) then
+      if not needs_user then entries.note_objection(bufnr or 0, name, input, reason) end
+      pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, "returned to agent", false)
       if best_effort then entries.note_blocked(bufnr) end
-      return false, "classifier: " .. tostring(reason) .. ". " .. (consent and entries.CONSENT_STEERING or entries.STEERING)
+      return false, "classifier: " .. tostring(reason) .. ". " .. (needs_user and entries.CONSENT_STEERING or entries.STEERING)
     else
       entries.drop_early_verdicts(bufnr or 0)
-      approved, failed, cancelled = entries.ask_override(name, input, ctx, reason)
+      approved, failed, cancelled = entries.ask_override(name, input, ctx, reason, unfinished)
     end
+    local away_declined = not approved and presence.take_declined(ctx)
     local decision = approved and (allowed and origin == "caller" and "approved before the call" or "approved")
-      or (failed and "prompt failed" or "declined")
-    pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, decision)
+      or failed and "prompt failed" or away_declined and "returned to agent" or cancelled and "not used" or "declined"
+    pcall(registry.try_call, "fn.classifier_audit_decide", bufnr or 0, record, decision, not allowed)
     if not approved then
-      local away_declined = presence.take_declined(ctx)
-      local who = away_declined and "; the user is away, so the prompt was declined" or "; the user declined the call"
-      if failed or (cancelled and not away_declined) or consent or not best_effort then
-        return false, "classifier: " .. tostring(reason) .. who
+      local who = failed and "; the prompt could not be shown" or away_declined and "; the user is away, so the prompt was declined"
+        or cancelled and "; the run stopped before the user answered" or "; the user declined the call"
+      if failed or (cancelled and not away_declined) or needs_user or not best_effort then
+        return false, "classifier: " .. tostring(reason) .. who .. (unfinished and not failed and ". " .. entries.DECLINED_STEERING or "")
       end
       entries.note_objection(bufnr or 0, name, input, reason)
       entries.note_blocked(bufnr)
       return false, "classifier: " .. tostring(reason) .. who .. ". " .. entries.STEERING
     end
-    action, reason = "ok", "the user approved the call over a classifier objection"
+    action, reason = "ok", unfinished and "the user approved the call after an unfinished classifier check"
+      or "the user approved the call over a classifier objection"
   end
   if action ~= "ok" then
     if best_effort then entries.note_blocked(bufnr) end

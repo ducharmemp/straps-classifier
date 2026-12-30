@@ -107,6 +107,26 @@ describe("test sandbox", function()
     vim.fn.delete(helpers.curl.dir .. "/requests", "rf")
     helpers.curl.reset()
   end)
+  it("stops a responder that waits for the test process when the caller kills curl", function()
+    helpers.curl.reset()
+    local caller, stopped
+    function _G.CLASSIFIER_KILL_CALLER(responder)
+      caller:kill(9)
+      stopped = vim.wait(3000, function() return vim.uv.kill(responder, 0) ~= 0 end, 50)
+      return "late"
+    end
+    local server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart()
+    helpers.curl.respond(([[local channel = vim.fn.sockconnect("pipe", %q, { rpc = true })
+    return function()
+      return { stdout = vim.rpcrequest(channel, "nvim_exec_lua", "return _G.CLASSIFIER_KILL_CALLER(...)", { vim.fn.getpid() }) }
+    end]]):format(server))
+    caller = vim.system({ "curl", "https://example.com" })
+    vim.wait(9000, function() return stopped ~= nil end, 20)
+    _G.CLASSIFIER_KILL_CALLER = nil
+    assert.is_true(stopped)
+    vim.fn.delete(helpers.curl.dir .. "/requests", "rf")
+    helpers.curl.reset()
+  end)
   it("cannot reach the host nix daemon", function()
     if vim.env.CLASSIFIER_TEST_NO_NETWORK ~= "1" then return pending("run through tests/sandbox.sh or the flake check") end
     assert.equals(0, vim.fn.getftype("/nix/var/nix/daemon-socket/socket"):len())

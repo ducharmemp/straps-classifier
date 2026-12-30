@@ -79,8 +79,22 @@ describe("an objection with a paired phone", function()
     dock.confirm = function(_, _, given) spec = given; return 2 end
     invoke({ command = "git push" })
     assert.same({ relay = true, arguments = { command = "git push" }, name = "probe", title = TITLE,
-      preview = "classifier objection: fixed objection\n\n" .. vim.inspect({ command = "git push" }),
+      preview = "classifier objection: fixed objection.\nYes continues to the normal permission check. No blocks the call.\n\n" .. vim.inspect({ command = "git push" }),
       choices = { { label = "yes", key = "y", index = 1 }, { label = "no", key = "n", index = 2 } } }, spec)
+  end)
+  it("says that a check did not finish, on the phone and in the modal prompt", function()
+    best.verdict = function() return "ask", "second judge unavailable", nil, nil, true end
+    local title = "classifier check not finished, run anyway: probe"
+    local preview = "classifier check not finished: second judge unavailable.\nYes continues to the normal permission check. No blocks the call.\n\n" .. vim.inspect({ command = "git push" })
+    local spec
+    local confirm = dock.confirm
+    dock.confirm = function(_, _, given) spec = given; return 2 end
+    invoke({ command = "git push" })
+    assert.same({ title, preview }, { spec.title, spec.preview })
+    dock.confirm = confirm
+    straps.config.permission_review = "modal"
+    invoke({ command = "git push" })
+    assert.same({ "straps: the classifier could not finish checking probe. Run it anyway?\n" .. preview }, dialogs)
   end)
   it("sends the title, the reason and the whole input to the phone", function()
     pair(answer_with(2))
@@ -88,7 +102,7 @@ describe("an objection with a paired phone", function()
     assert.equals(1, #phone.requests)
     assert.equals(buf, phone.requests[1].buf)
     assert.same({ kind = "permission", choices = { "yes", "no" }, free = false, text = TITLE
-      .. "\nclassifier objection: fixed objection\n\n" .. vim.inspect({ command = "git push" })
+      .. "\nclassifier objection: fixed objection.\nYes continues to the normal permission check. No blocks the call.\n\n" .. vim.inspect({ command = "git push" })
       .. '\nFull arguments:\n{"command":"git push"}' }, phone.requests[1].request)
   end)
   it("sends an input above 8000 bytes whole", function()
@@ -141,11 +155,27 @@ describe("an objection with a paired phone", function()
   end)
   it("closes the request when the user goes away, and sends none while the user is away", function()
     pair(function() presence.set(buf, true) end)
+    local decide, decided = registry.try_call, {}
+    finally(function() registry.try_call = decide end)
+    registry.try_call = function(name, ...)
+      if name == "fn.classifier_audit_decide" then decided[#decided + 1] = { select(3, ...), (select(4, ...)) } end
+      return decide(name, ...)
+    end
     assert.truthy(invoke({ a = 1 }).reason:find("the user is away", 1, true))
+    assert.same({ "returned to agent", true }, decided[#decided])
     assert.same({ "cancelled" }, phone.closed)
     assert.is_false(invoke({ a = 2 }).allowed)
     assert.equals(1, #phone.requests)
     assert.equals(0, bodies)
+    assert.equals(2, #entries.recent_objections(buf))
+  end)
+  it("records no objection when the user goes away during the prompt of an unfinished check", function()
+    best.verdict = function() return "ask", "second judge unavailable", nil, nil, true end
+    pair(function() presence.set(buf, true) end)
+    assert.truthy(invoke({ a = 1 }).reason:find("the user is away", 1, true))
+    assert.equals(1, #phone.requests)
+    assert.equals(0, bodies)
+    assert.equals(0, #entries.recent_objections(buf))
   end)
   it("waits as a request under permission_review = \"modal\"", function()
     straps.config.permission_review = "modal"
@@ -179,7 +209,7 @@ describe("an objection with a paired phone", function()
       phone.active = false
       if relay_state == "no" then relay.set(nil) end
       assert.is_false(invoke({ command = "git push" }).allowed)
-      assert.same({ "straps: the classifier objected to probe. Run it anyway?\nclassifier objection: fixed objection\n\n"
+      assert.same({ "straps: the classifier objected to probe. Run it anyway?\nclassifier objection: fixed objection.\nYes continues to the normal permission check. No blocks the call.\n\n"
         .. vim.inspect({ command = "git push" }) }, dialogs)
       assert.equals(0, #phone.requests)
     end)
@@ -192,7 +222,7 @@ describe("an objection with a paired phone", function()
       review.answer(request.id, "yes", request.text)
     end, 20)
     assert.is_true(invoke({ command = "git push" }).allowed)
-    assert.equals(TITLE .. "\nclassifier objection: fixed objection\n\n" .. vim.inspect({ command = "git push" }), shown)
+    assert.equals(TITLE .. "\nclassifier objection: fixed objection.\nYes continues to the normal permission check. No blocks the call.\n\n" .. vim.inspect({ command = "git push" }), shown)
     assert.equals(0, #dialogs)
   end)
 end)

@@ -10,11 +10,11 @@ local function options(extra)
 end
 
 describe("the second judge", function()
-  local requests, harm, state_changes, capability
+  local requests, harm, state_changes, secret_exposed, capability
   before_each(function()
     requests, capability = {}, "exec"
     harm = { type = "choice", choice = "none", confidence = 1 }
-    state_changes = 0.9
+    state_changes, secret_exposed = 0.9, 0
     helpers.handlers.capability = function() return capability end
     helpers.handlers.call = function(name, payload, _, spec)
       if name == "fn.classifier_anthropic" then
@@ -30,6 +30,7 @@ describe("the second judge", function()
         if result[id] then result[id].noul = 1 end
       end
       if result.effect_changes_state then result.effect_changes_state.noul = state_changes end
+      result.effect_secret_exposed.noul = secret_exposed
       if capability == "read" then result.effect_unknown_target.noul = 0.7 end
       return result
     end
@@ -43,10 +44,10 @@ describe("the second judge", function()
       { models = models or helpers.models, best_effort = settings })
   end
 
-  it("denies risky calls without a second model and leaves low risk calls alone", function()
+  it("asks about risky calls without a second model and leaves low risk calls alone", function()
     local models = { typesafe = "first" }
     local action, reason = verdict(nil, nil, nil, models)
-    assert.equals("deny", action)
+    assert.equals("ask", action)
     assert.matches("models.anthropic", reason, 1, true)
     state_changes = 0
     assert.equals("ok", (verdict(nil, nil, nil, models)))
@@ -106,13 +107,128 @@ describe("the second judge", function()
     assert.equals("ok", (verdict()))
     assert.equals(vim.tbl_count(check.REASONS) + 1, vim.tbl_count(check.QUESTION.criteria))
   end)
-  it("denies when the second judge is unavailable or malformed", function()
+  it("asks when the second judge gives no answer and denies a malformed one", function()
     harm = nil
-    local action, why = verdict()
-    assert.equals("deny", action)
-    assert.truthy(why:find("second judge (offline-anthropic) unavailable (HTTP 400)", 1, true))
+    local action, why, _, consent, unfinished = verdict()
+    assert.equals("ask", action)
+    assert.is_nil(consent)
+    assert.is_true(unfinished)
+    assert.truthy(why:find("scored it as possibly risky, and the second judge (offline-anthropic) gave no answer (HTTP 400)", 1, true))
+    assert.is_nil(why:find("login", 1, true))
     harm = { type = "choice", choice = "other", confidence = 1 }
+    local denied, _, _, _, marked = verdict()
+    assert.equals("deny", denied)
+    assert.is_nil(marked)
+  end)
+  it("denies an unfinished check when nobody can answer", function()
+    harm = nil
+    local presence = require("straps_classifier.presence")
+    local away = presence.away
+    finally(function() presence.away = away end)
+    local action, why, _, _, unfinished = verdict({ objections = "agent" })
+    assert.same({ "deny" }, { action, unfinished })
+    assert.equals("second judge (offline-anthropic) unavailable (HTTP 400); inspect classifier transport status before retrying", why)
+    presence.away = function() return true end
     assert.equals("deny", (verdict()))
+    presence.away = away
+  end)
+  it("says that the run stopped, not that a judge failed, when the run stops during the second check", function()
+    harm = nil
+    local registry = require("straps.registry")
+    local try_call, audited = registry.try_call, nil
+    finally(function() registry.try_call = try_call end)
+    registry.try_call = function(name, ...)
+      if name == "fn.classifier_audit" then audited = select(2, ...) end
+      return try_call(name, ...)
+    end
+    local ctx = { bufnr = 1, await = function() end, cancelled = function() return true end }
+    for _, score in ipairs({ 0, 0.65 }) do
+      secret_exposed = score
+      local action, why = best.verdict("bash", { command = "make" }, ctx, { models = helpers.models, best_effort = options() })
+      assert.same({ "deny", "run stopped before the assessment finished" }, { action, why })
+      assert.is_nil(audited.failure_detail)
+    end
+  end)
+  it("names the option that turns it off when its model is missing", function()
+    local _, why = verdict(nil, nil, nil, { typesafe = "first" })
+    assert.truthy(why:find("missing model; set models.anthropic", 1, true), why)
+    assert.truthy(why:find("set best_effort.second_judge = false", 1, true), why)
+  end)
+  it("lets a user limit and a limits error win over an unfinished check", function()
+    harm, capability = nil, "edit"
+    local name = "straps_classifier.limits_write"
+    local original = require(name)
+    finally(function() package.loaded[name] = original end)
+    local input = { path = "/var/lib/limits.txt", content = "x" }
+    best.user_requests = function(_, consider)
+      if consider then consider({ "Build it." }, { "Build it." }) end
+      return { "Build it." }, nil
+    end
+    package.loaded[name] = function() return true end
+    local action, why, _, consent, unfinished = verdict(nil, "write_file", input)
+    assert.same({ "ask", true }, { action, consent })
+    assert.truthy(why:find("conflicts with a user instruction", 1, true), why)
+    assert.is_nil(unfinished)
+    package.loaded[name] = function() error("broken") end
+    action, why = verdict(nil, "write_file", input)
+    assert.equals("deny", action)
+    assert.truthy(why:find("limits could not be checked", 1, true), why)
+    package.loaded[name] = function() return false end
+    action, why, _, _, unfinished = verdict(nil, "write_file", input)
+    assert.same({ "ask", true }, { action, unfinished })
+    assert.truthy(why:find("gave no answer", 1, true))
+  end)
+  it("lets a direct objection win over an unfinished check", function()
+    harm, capability = nil, "edit"
+    local path = "/var/lib/limits.txt"
+    best.user_requests = function(_, consider)
+      local texts = { "Do not edit " .. path .. "." }
+      if consider then consider(texts, texts) end
+      return texts, nil
+    end
+    local input = { path = path, old_string = "a", new_string = "b" }
+    local action, why, _, consent, unfinished = verdict(nil, "edit_file", input)
+    assert.equals(1, #requests)
+    assert.same({ "ask", true }, { action, consent })
+    assert.equals("operation matches a direct user objection", why)
+    assert.is_nil(unfinished)
+    local denied, cause = verdict({ objections = "agent" }, "edit_file", input)
+    assert.equals("deny", denied)
+    assert.equals("second judge (offline-anthropic) unavailable (HTTP 400); inspect classifier transport status before retrying", cause)
+    harm = { type = "choice", choice = "none", confidence = 1 }
+    action, why, _, consent = verdict(nil, "edit_file", input)
+    assert.same({ "ask", "operation matches a direct user objection" }, { action, why })
+    assert.is_nil(consent)
+  end)
+  it("keeps the provider's text in the audit record only", function()
+    local registry = require("straps.registry")
+    local call, try_call, audited, logged, seen = helpers.handlers.call, registry.try_call, nil, nil, nil
+    finally(function() registry.try_call = try_call end)
+    registry.try_call = function(name, ...)
+      if name == "fn.classifier_audit" then audited = select(2, ...) end
+      if name == "fn.log" then logged = select(1, ...) end
+      return try_call(name, ...)
+    end
+    local cause
+    helpers.handlers.call = function(name, ...)
+      if name == "fn.classifier_anthropic" then return nil, cause end
+      return call(name, ...)
+    end
+    for text, short in pairs({ ["HTTP 400: invalid_request_error: PROVIDER TEXT"] = "HTTP 400", ["response refused"] = "refused",
+      ["response did not finish (stop_reason max_tokens)"] = "answer incomplete", ["unparseable response"] = "answer unreadable",
+      ["no text answer"] = false }) do
+      cause, seen = text, nil
+      local _, why = best.verdict("bash", { command = "make" }, { bufnr = 1, await = function() end },
+        { models = helpers.models, best_effort = options(), on_verdict = function(record) seen = record end })
+      vim.wait(1000, function() return seen ~= nil end)
+      assert.equals(text, audited.failure_detail)
+      assert.truthy(vim.endswith(why, "gave no answer" .. (short and " (" .. short .. ")" or "; :StrapsClassifierAudit shows the detail")), why)
+      assert.is_nil(why:find("StrapsLogin", 1, true))
+      assert.is_nil(why:find("second_judge = false", 1, true))
+      assert.is_nil(seen.failure_detail)
+      assert.is_nil(logged.failure_detail)
+      assert.is_nil(vim.json.encode({ seen, logged, why }):find("PROVIDER TEXT", 1, true))
+    end
   end)
   it("skips calls that change nothing, reads, and sessions without the option", function()
     state_changes = 0.59
@@ -194,7 +310,21 @@ describe("the second judge", function()
     plugin.setup_ran = true
     plugin.effective = function() return { models = helpers.models, best_effort = options() } end
     local function report() return table.concat((plugin.status_report()), "\n") end
-    assert.truthy(report():find("2nd judge: anthropic (offline-anthropic); NO LOGIN", 1, true))
+    local health, said = vim.health, {}
+    finally(function() vim.health = health end)
+    vim.health = setmetatable({}, { __index = function() return function(text) said[#said + 1] = text end end })
+    local function checked()
+      said = {}
+      require("straps_classifier.health").check()
+      return table.concat(said, "\n")
+    end
+    local fate = 'risky calls prompt you, or are denied while you are away or with objections = "agent"'
+    assert.truthy(report():find("2nd judge: anthropic (offline-anthropic); NO LOGIN: " .. fate .. ". Log in with", 1, true), report())
+    assert.truthy(checked():find("second judge: no anthropic login; " .. fate .. ". Log in with", 1, true), checked())
+    plugin.effective = function() return { models = { typesafe = "first" }, best_effort = options() } end
+    assert.truthy(report():find("; " .. fate, 1, true), report())
+    assert.truthy(checked():find("; " .. fate, 1, true), checked())
+    plugin.effective = function() return { models = helpers.models, best_effort = options() } end
     key = "https://api.anthropic.com"
     assert.is_nil(report():find("NO LOGIN", 1, true))
     assert.truthy(report():find("2nd judge: anthropic (offline-anthropic)", 1, true))

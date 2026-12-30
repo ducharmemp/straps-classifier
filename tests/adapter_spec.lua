@@ -600,11 +600,64 @@ describe("fn.classifier_openai transport", function()
     assert.equals("low", request.body.text.verbosity)
     assert.equals("json_schema", request.body.text.format.type)
   end)
+  it("retries a strict request after 429 and 5xx, and not after 400", function()
+    helpers.stub("fn.typesafe_api_key", function() return "k" end)
+    local plugin = require("straps_classifier")
+    local effective = plugin.effective
+    finally(function() plugin.effective = effective end)
+    local config = vim.tbl_extend("force", effective(), { retry = 1, best_effort = false })
+    plugin.effective = function() return config end
+    for status, expected in pairs({ [400] = 1, [429] = 2, [503] = 2 }) do
+      helpers.curl.respond_static({ stdout = "{}\n" .. status })
+      local before = #helpers.curl.requests()
+      registry.call("fn.typesafe", { model = "m", state = {}, questions = questions }, ctx)
+      assert.equals(expected, #helpers.curl.requests() - before, tostring(status))
+    end
+  end)
   it("treats a non-2xx status as unavailable", function()
     adapter.openai_credentials = function() return { base_url = "https://api.openai.com", headers = {}, source = "env" } end
     helpers.curl.respond_static({ stdout = '{"error":{}}\n400' })
     local answers, err = call("C")
     assert.is_nil(answers)
     assert.equals("HTTP 400", err)
+  end)
+  local error_body = '{"type":"error","error":{"type":"invalid_request_error","message":"bad schema"}}'
+  it("returns the provider's error type and message from each transport", function()
+    adapter.openai_credentials = function() return { base_url = "https://api.openai.com", headers = {}, source = "env" } end
+    local anthropic = adapter.anthropic_credentials
+    finally(function() adapter.anthropic_credentials = anthropic end)
+    adapter.anthropic_credentials = function() return "https://api.anthropic.com", {} end
+    helpers.stub("fn.typesafe_api_key", function() return "k" end)
+    helpers.curl.respond_static({ stdout = error_body .. "\n400" })
+    local expected = "HTTP 400: invalid_request_error: bad schema"
+    assert.equals(expected, (select(2, call("C"))))
+    assert.equals(expected, (select(2, registry.call("fn.classifier_anthropic", { questions = questions }, ctx,
+      adapter.resolve({ adapter = { name = "anthropic" } }, { models = helpers.models }), "C"))))
+    assert.equals(expected, (select(2, registry.call("fn.typesafe", { model = "m", state = {}, questions = questions }, ctx))))
+    helpers.curl.respond_static({ stdout = "plain text\n400" })
+    assert.equals("HTTP 400", (select(2, call("C"))))
+    assert.equals("HTTP 400: bad", adapter.http_error(400, '{"error":{"type":null,"message":"bad"}}'))
+    assert.equals("HTTP 400: plain text", (select(2, registry.call("fn.typesafe", { model = "m", state = {}, questions = questions }, ctx))))
+  end)
+end)
+
+describe("a provider's error text", function()
+  local adapter = require("straps_classifier.adapter")
+  it("loses control characters and keys, and ends at 300 bytes", function()
+    assert.equals("a b c", adapter.clean_detail(" a\nb\0c "))
+    for _, secret in ipairs({ "sk-ant-abc", "Bearer abc.def", "bearer abc.def", ("k"):rep(32), ("ab-c_"):rep(8) }) do
+      assert.equals("key [redacted] rejected", adapter.clean_detail("key " .. secret .. " rejected"))
+      local text = adapter.clean_detail(("word "):rep(59) .. secret .. " rejected")
+      assert.is_nil(text:find(secret:sub(1, 5), 1, true))
+    end
+    assert.equals("risk-level and task-budgets", adapter.clean_detail("risk-level and task-budgets"))
+    assert.equals(("k"):rep(31), adapter.clean_detail(("k"):rep(31)))
+    assert.equals("x" .. ("é"):rep(149), adapter.clean_detail("x" .. ("é"):rep(200)))
+    assert.is_nil(adapter.clean_detail(" \n "))
+  end)
+  it("names a refusal the same way for both providers", function()
+    assert.equals("response refused", (select(2, adapter.anthropic_response({ stop_reason = "refusal", content = {} }, {}))))
+    assert.equals("response refused", (select(2, adapter.openai_response({ type = "response.completed", response = { status = "completed",
+      output = { { type = "message", content = { { type = "refusal", refusal = "no" } } } } } }, {}))))
   end)
 end)

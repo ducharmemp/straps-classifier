@@ -82,6 +82,7 @@ function M.record(bufnr, rec)
     table.remove(s.entries, 1)
   end
 
+  require("straps_classifier.prompt_log").denied_after_failure(key, rec)
   M.refresh()
   return rec
 end
@@ -149,7 +150,9 @@ local record_lines
 
 --- Store the decision about the objection behind `record` (the table record()
 --- returned). Matches by seq, so overlapping prompts each mark their own call.
-function M.decide(bufnr, record, decision)
+--- `prompted` is true when the guard opened a prompt.
+function M.decide(bufnr, record, decision, prompted)
+  require("straps_classifier.prompt_log").decided(bufnr, record, decision, prompted)
   if type(record) ~= "table" or type(record.seq) ~= "number" then
     return nil
   end
@@ -423,6 +426,9 @@ record_lines = function(e, s)
   })
   if e.failure then
     out[#out + 1] = "failure:   " .. tostring(e.failure)
+  end
+  if e.failure_detail then
+    out[#out + 1] = "detail:    " .. tostring(e.failure_detail)
   end
   out[#out + 1] = ""
   out[#out + 1] = "input digest:"

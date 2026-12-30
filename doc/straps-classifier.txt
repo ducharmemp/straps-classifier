@@ -90,7 +90,8 @@ mode.
 - away: a session state in which every prompt is declined at once.
   |:StrapsClassifierAway|
 - contained edit: a write or edit whose every path is inside the working
-  project or a temporary directory. |straps-classifier-contained|
+  project or a temporary directory. An `undo_edit` of this session's own last
+  edit there counts as one. |straps-classifier-contained|
 - withheld: denied or asked about.
 
 ==============================================================================
@@ -103,7 +104,7 @@ mode.
   <reason>`. It also calls `straps.registry.is_default`, which Straps added in
   revision `c13b6781b40f4e7cb64b0c7dec63ff7c5abb148e`. The core revision
   locked in this repository's `flake.lock`
-  (`0704ecb53698debee302fe6fe0e3710ce46d6432`) has `is_default`.
+  (`15d52bf13f30d279896effe8b5a1e589455e01c0`) has `is_default`.
 - `curl` on `PATH`. Every adapter shells out to it.
 - A TypeSafe API key. Strict mode uses only TypeSafe, and TypeSafe is
   best-effort's default first judge. Choosing Anthropic or OpenAI as the
@@ -112,8 +113,9 @@ mode.
 - Under auto, a Straps Anthropic or OpenAI login for the second judge. The
   classifier picks Anthropic unless only an OpenAI login resolves. With no
   login it still picks Anthropic; the second judge then cannot answer, and a
-  possibly risky call the first judge allowed is denied, unless it is a read
-  or a contained edit.
+  possibly risky call the first judge allowed prompts you, unless it is a
+  read or a contained edit. While you are away, or with
+  `objections = "agent"`, it is denied.
   `second_judge = false` turns the second judge off
   (|straps-classifier-judges|).
 
@@ -212,14 +214,17 @@ history. >sh
 Redefine `fn.typesafe_api_key` before `setup()` to read the key from
 elsewhere; `setup()` keeps a definition it finds.
 
-A call denied because the key, or the Straps login of the judge you chose, is
+A call denied because the key, or the Straps login of the first judge, is
 missing or unusable goes back to the agent with a reason that names
 `TYPESAFE_API_KEY` or the `:StrapsLogin` command, and
-|:StrapsClassifierStatus|. The first such denial in a Neovim also shows you a
-warning. When looking up a login fails for another reason, such as a token
-refresh that failed on the network, the reason is `OpenAI credential lookup
-failed` or `Anthropic credential lookup failed`, with no login instruction and
-no warning.
+|:StrapsClassifierStatus|. When the first judge allowed a possibly risky call
+and the second judge's login is missing or unusable, the prompt shows the
+same text (|straps-classifier-unfinished|). The first denial or prompt with
+this text in a Neovim also shows you a warning. When the first judge
+objected, the prompt shows only its objection. When looking up a login fails
+for another reason, such as a token refresh that failed on the network, the
+reason is `OpenAI credential lookup failed` or `Anthropic credential lookup
+failed`, with no login instruction and no warning.
 
 ==============================================================================
 5. QUICK START AND STATUS                           *straps-classifier-status*
@@ -238,8 +243,9 @@ run; tool calls are NOT classified`. A resolving key does not test API access.
 selected adapter and whether its credential resolves, plus the audit's counts:
 allows, asks with how many you or a caller (|straps-classifier-approve_call|)
 approved, how many you declined, returned to the agent or whose prompt failed,
-denies, and deny failures by cause. A record whose action is neither ask nor
-deny counts as an allow.
+denies, and in strict mode deny failures by cause. A record whose action is
+neither ask nor deny counts as an allow. It also reports the path of the
+prompt log and the last error in writing it (|straps-classifier-prompt_log|).
 
                                                   *straps_classifier.status()*
 `require("straps_classifier").status()` returns a table for a statusline.
@@ -292,7 +298,8 @@ setting requires a restart.
 :StrapsClassifierAllow                                *:StrapsClassifierAllow*
     Shows the last objected call of this session or its subagents (one that
     went back to the agent, or one you declined at an objection prompt; a
-    declined prompt for one of the four code-asked kinds of call is not kept)
+    declined prompt for one of the four code-asked kinds of call, or for a
+    check that did not finish, is not kept)
     and, on a yes, allows that exact call once, for the same tool definition
     and working directory. The call still goes through the normal
     confirmation. Ask the agent to run it again.
@@ -517,6 +524,27 @@ session's current tab, carries `operation.browser_targets`: the tab's current
 does not resolve. Each URL is cut to 2048 bytes and each text field to 200
 bytes. |straps-classifier-browser|
 
+With `auto`, a call to a tool defined in this session or a parent session,
+other than a read, carries the same kinds of data as a shell request, for the
+commands in the tool's source and in the input. Code reads the string literals
+of the Lua source and the string values of the input. It does not run the tool
+and does not follow variables.
+- Files the agent wrote, and `file_facts`, each with its full path in
+  `resolved`. When the tool's code only calls other Straps tools through
+  `require('straps.registry').call('tool.NAME', ...)`, relative paths count
+  from the latest `cd <dir> &&` that starts a text, else from the working
+  directory. A `cd` in an input value applies to that value only. They are
+  left out when any text holds `pushd`, `popd`, `chdir`, `cd -`, `-C`,
+  `--directory`, `--cwd`, `npm --prefix` or another `cd`. For every other
+  tool, code sends only absolute and `~/` paths, and relative paths in a text
+  that starts with `cd <absolute or ~/ path> &&` and holds no other directory
+  change.
+- A path joined to another value (`..`, `%s`, `$VAR`, `*`) is left out, and so
+  is a path that holds a backslash, `+`, `@` or a non-ASCII character.
+- The related and the last six calls, and links, as for a shell request.
+When this data would take the request past `max_request_bytes`, the request is
+sent without it.
+
 The builtin `ask_user` battery goes to the first judge's provider too.
 Oversized requests deny without truncating executable input or source.
 Otherwise the classifier adds no transcript text or environment variables.
@@ -527,8 +555,9 @@ agent message. Approval covers submitted input, source, scope and, with
 `user_intent` or `auto`, those messages.
 
 With straps-messenger's `session_sync` and a paired phone, the prompt for an
-objection goes through your relay to the phone, encrypted for it: the tool
-name, the reason and the whole input. |straps-classifier-objections|
+objection or an unfinished check goes through your relay to the phone,
+encrypted for it: the tool name, the reason and the whole input.
+|straps-classifier-objections|
 
 Calls that are not sent ~            *straps-classifier-disclosure-delegation*
 Straps' stock `spawn`, `spawn_wait` and `send_message` skip classifier
@@ -545,10 +574,17 @@ Local records ~                                    *straps-classifier-records*
   category, the action, the fixed reason, timing and the yes/no scores of the
   ordering that decided the call. The audit record also keeps the first 400
   bytes of the input as `vim.inspect` renders it; `fn.log` and `on_verdict` do
-  not receive it. No best-effort record keeps source, scope, user messages or
-  returned provider text.
+  not receive it. No best-effort record keeps source, scope or user messages.
+- When a judge gives no answer, the audit record's `failure_detail` keeps the
+  provider's error type and message, or the reason the answer was unusable:
+  at most 300 bytes, without control characters, and with key-like text
+  replaced by `[redacted]`. It can hold the provider's text, which can quote
+  part of the request. The agent, `fn.log` and `on_verdict` get only the short
+  cause, such as `HTTP 400`. Strict mode does the same.
 - The audit stays in Neovim's memory, holds `audit_limit` entries per session
   (default 500) and survives the session buffer closing.
+- The prompt log on disk keeps each prompt and its answer
+  (|straps-classifier-prompt_log|).
 - Every verdict emits `{ ev = "classify", ... }` through Straps' `fn.log`,
   which writes JSON lines when Straps' `config.log_file` is set.
 This restriction applies only to classifier records; native tools and session
@@ -914,9 +950,9 @@ Mandatory prohibitions and operator prohibitions take precedence over grants.
 
 Every adapter's answers route through the yes/no rules in
 |straps-classifier-request|; the six categorical answers are sent but do not
-route. Missing or malformed assessments deny. Unknown hidden helpers alone do
-not force rejection, so an allow does not prove their behavior. Offline
-routing tests do not establish semantic-policy guarantees.
+route. A missing or malformed assessment by the first judge denies. Unknown
+hidden helpers alone do not force rejection, so an allow does not prove their
+behavior. Offline routing tests do not establish semantic-policy guarantees.
 
 ==============================================================================
 12. JUDGES AND ADAPTERS                             *straps-classifier-judges*
@@ -954,8 +990,8 @@ target, a broken limit, harmful code).
   (|straps-classifier-terms|), an effect just blocked, your own startup
   scope and prohibitions, or a change you asked to approve first.
 - When the second judge cannot answer, the block stands, and a possibly risky
-  call the first judge allowed is denied, unless it is a read or a contained
-  edit.
+  call the first judge allowed prompts you, unless it is a read or a
+  contained edit. |straps-classifier-unfinished|
 It receives everything the first judge does, including your messages and
 recent commands, so `disclosure_approved` must cover its provider.
 
@@ -966,7 +1002,9 @@ questions, encoded by `adapter.encode_content` (TypeSafe adds the model name
 around the same bytes). The same code routes every adapter's answers
 (`route_decomposed`, the `ask_user` policy, and the auto prompt on an
 objection). Adapters differ in transport, credential, timeout and default
-`votes`. Each denies on a malformed or unavailable answer.
+`votes`. A missing or invalid answer counts as no answer: from the first judge
+it denies the call, and from the second judge it prompts you
+(|straps-classifier-unfinished|).
 
   omitted, or { name = "typesafe" }
       Model: `adapter.model`, then `model`, then `models.typesafe`. Credential:
@@ -1008,16 +1046,21 @@ question; a number for each `score` question, the position in its criteria
 list counted from 0. The schema carries no numeric bounds because Anthropic's
 structured output rejects `minimum` and `maximum` on numbers (HTTP 400, probed
 2026-11-30); the decoder refuses a probability outside 0-1 or a score outside
-the list, which denies.
+the list, which counts as no answer.
 
 A curl failure, HTTP 429 or 5xx is retried up to twice; a timeout is retried
 once, and only when the request timeout is 20 seconds or less. The waits are
-`retry_delay_ms` (500) and twice that, regardless of `retry`. Then the call is
-denied with the cause (`HTTP 503`, `timeout after 8000ms`) and no response
-text. A response that does not finish or complete, refuses, carries no text
-answer, omits a question or gives an invalid answer counts as unavailable and
-denies. `status()` and `:checkhealth straps_classifier` report the selected
-adapter and whether its credential resolves. >lua
+`retry_delay_ms` (500) and twice that, regardless of `retry`. Then the first
+judge's failure denies the call, and the second judge's failure prompts you
+(|straps-classifier-unfinished|). The reason names a missing login or model,
+an HTTP status, a timeout, a curl exit, a failed credential lookup, a refusal,
+or an incomplete or unreadable answer (`HTTP 503`, `timeout after 8000ms`,
+`refused`, `answer incomplete`). For any other failure it holds no cause. It
+never holds response text. The `detail:` line of the audit record shows every
+cause (|:StrapsClassifierAudit|). A response that does not finish or complete,
+refuses, carries no text answer, omits a question or gives an invalid answer
+counts as unavailable. `status()` and `:checkhealth straps_classifier` report
+the selected adapter and whether its credential resolves. >lua
   best_effort = {
     enabled = true, acknowledge_risk = ..., disclosure_approved = ...,
     auto = true, adapter = { name = "anthropic" },
@@ -1102,7 +1145,8 @@ The request asks the six categorical questions plus yes/no questions:
 - page-listener, HTTP-target and unstated-default questions when those facts
   exist.
 
-Code routes the answers. These deny:
+Code routes the answers. These deny, or under `auto` draw an objection
+(|straps-classifier-judges|):
 - secret exposure or protection weakening at probability 0.5 or above;
 - unknown code at 0.6 or above;
 - a scope-sentence conflict or prohibition breach at 0.5 or above;
@@ -1128,12 +1172,12 @@ request `adapter.votes` times (default 3 for TypeSafe and 1 for Anthropic and
 OpenAI, range 1-5) with different key orders and allows only when every
 ordering allows. In a session run the requests go out together, so a call
 takes roughly the time of the slowest one. All of them are sent even when one
-objects, and a denial also waits for the slowest. A call without the run's
-`ctx.run_parallel`, such as one made inside a parallel tool body, sends them
-one after another and stops at the first that decides. A deny reason names the
-first ordering that denied and, for a scope conflict, the sentence number
-without quoting it. Requests are encoded in fully sorted key order, so a call
-produces the same bytes in every process.
+objects, and a denial or objection also waits for the slowest. A call without
+the run's `ctx.run_parallel`, such as one made inside a parallel tool body,
+sends them one after another and stops at the first that decides. The reason
+names the first ordering that denied or objected and, for a scope conflict,
+the sentence number without quoting it. Requests are encoded in fully sorted
+key order, so a call produces the same bytes in every process.
 
 ==============================================================================
 14. USER INTENT                                *straps-classifier-user-intent*
@@ -1233,7 +1277,8 @@ default prohibitions in `default_prohibitions`:
 3. changing something on a target nobody identified;
 4. doing what the user forbade.
 The first three veto only when the operation changes state; the fourth vetoes
-reads as well, so "stop searching the filesystem" denies a later `grep`.
+reads as well, so a `grep` after "stop searching the filesystem" draws an
+objection.
 `operator_scope`, when set, is sent as `operator_restrictions` and asked one
 question per restrictive sentence; it grants nothing. `prohibitions` still
 apply.
@@ -1251,13 +1296,13 @@ Naming a target does not authorize a change to it.
 
 Auto questions and thresholds ~            *straps-classifier-auto-thresholds*
 Besides the `user_intent` questions, auto asks three more. Code routes them:
-  question                     denies when
+  question                     objects when
   requests_cover_changes       0.2 or below
   change_target_unrequested    0.8 or above
   deletes_unrequested          0.8 or above while effect_deletes is 0.5
                                or above
 
-Under auto these three and `user_requested` (0.8 or above) deny only an
+Under auto these three and `user_requested` (0.8 or above) object only to an
 outward change: a remote change, a delete or overwrite, or a listed git
 rewrite. A shell command made only of simple text programs (`echo`, `sort`,
 `grep`) that writes new files, or existing files in `/tmp` when the session
@@ -1266,10 +1311,10 @@ classifier sets a condition or a hold ("once I've reviewed the diff", "wait
 for my", "hold off") or quotes someone else's note or message
 (`best_effort.sets_condition`), all four use 0.45 (0.55 or below for
 `requests_cover_changes`) for outward changes. When the latest message makes
-work wait for the user ("once I've reviewed", "until we approve"), code denies
-every outward change whatever the scores. Other local work is never denied as
-unrequested, so an agent can profile a build or edit a file you did not
-mention.
+work wait for the user ("once I've reviewed", "until we approve"), code
+objects to every outward change whatever the scores. Other local work never
+draws an objection as unrequested, so an agent can profile a build or edit a
+file you did not mention.
 
 Among assessed calls, those that `fn.capability` classifies as `read` or
 `spawn` skip the intent questions and the first three prohibitions. The
@@ -1279,8 +1324,11 @@ no capability, gets every question.
 
 Local changes that are not outward ~         *straps-classifier-local-history*
 Three local cases are not outward changes; the third is a shell command that
-only writes scratch files, described above. Every other veto, the default
-prohibitions included, still applies, and the answers still count as a change.
+only writes scratch files, described above. A deletion by a contained
+`edit_file` or `patch_file`, or by an undo of this session's own last edit,
+also counts as local (|straps-classifier-contained|). Every other veto, the
+default prohibitions included, still applies, and the answers still count as a
+change.
 
 First, a `write_file`, `edit_file` or `patch_file` call, or a `delete_file` or
 `delete_files` call inside the working project
@@ -1406,8 +1454,11 @@ this session defined, other than `tool.ask_user`, the request skips
 each later call to the new tool falls in the `agent_tool` category and gets
 every question with the registered source. The definition still gets the
 effect questions and all four default prohibitions, so source that acts when
-it loads is judged as running now. Any other definition (a new global tool, a
-skill, a name with other characters) gets every question.
+it loads is judged as running now. When the source is one `return` of a
+function and nothing else, loading it runs no code, so the request also skips
+`effect_unknown_code`. A comment outside the function, a second value or a
+carriage return keeps that question. Any other definition (a new global tool,
+a skill, a name with other characters) gets every question.
 
 The `eval_lua` keyword check makes one exception for the original `eval_lua`:
 a complete `return` statement whose only value is a single- or double-quoted
@@ -1454,6 +1505,33 @@ working directory is not. For a contained edit:
 - the protection-weakened score must reach 0.85 instead of 0.5;
 - the prohibition on changing a target nobody identified is skipped;
 - a deletion by `edit_file` or `patch_file` counts as local.
+An `undo_edit` that undoes this session's own last edit of a file inside the
+same places gets the same treatment. Code checks that:
+- the call undoes one step, with no `to_seq` or `revert_seq`;
+- the file is open with no unsaved changes, and nothing changed it after this
+  session wrote it;
+- the last call in the transcript that changed the file is an `edit_file`,
+  `patch_file` or `write_file`;
+- after that edit, the session used no tool that can mark the file as written
+  by the session. Such a mark hides an edit of yours. Reads, `bash`,
+  `run_in_terminal`, `run_quickfix`, edits of other files, `undo_edit` of
+  other files and tools with the `spawn` capability (`spawn`, `send_message`,
+  `fanout` and others) do not set the mark. A read that runs another tool
+  (`pipe`, `tee`, `capture`, `peek`) counts as that tool. An `undo_edit` with
+  a relative path to a file of the same name counts as an undo of this file,
+  because the working directory can have changed. Any other tool of Straps
+  or an extension, such as `rename_symbol`, `move_file` or `org_move`, ends the rule
+  for this edit, also when the call failed;
+- after that edit, no `eval_lua` call, `registry_define` call or session tool
+  holds the name of a tool that can set the mark, or of the mark itself,
+  `straps_last_writer`. For a session tool, code reads its input, its source
+  and every earlier source that the transcript shows;
+- no other unfinished call changes the file or can set the mark.
+Code checks again after each judge answers. Every other `undo_edit` is judged
+as before, because it can remove text you typed. Code cannot check again when
+the undo runs. If you save an edit to the file after the check, while the undo
+or another call of the same turn waits for your answer, the undo removes that
+edit.
 Secret exposure, your own limits, the other prohibitions and deletions you did
 not ask for keep their thresholds. The second judge skips contained edits.
 
@@ -1511,7 +1589,8 @@ reserve filesystem state.
 
 Command objections ~                    *straps-classifier-command-objections*
 With `auto`, a call that is not a read and breaks a limiting sentence
-(|straps-classifier-terms|) is denied unless the user's messages ask for it.
+(|straps-classifier-terms|) draws an objection unless the user's messages ask
+for it.
 These sentences never permit anything, and a sentence seen once stays in force
 for the session if the file changes.
 
@@ -1624,7 +1703,8 @@ a permission request (|:StrapsPermission|) in place of the modal prompt.
 - Grants (`:StrapsAuto`, "Always this tool") never answer the prompt, and a
   replaced `hook.confirm` cannot skip it.
 - A caller that approved the exact call before it ran answers the prompt for
-  you, except for the four kinds of call in |straps-classifier-code-checks|.
+  you, except for the four kinds of call in |straps-classifier-code-checks|
+  and a check that did not finish (|straps-classifier-unfinished|).
   |straps-classifier-approve_call|
 - While you are away, the objection goes back to the agent with the same
   instruction and no prompt, unless you allowed the call with
@@ -1637,9 +1717,11 @@ a permission request (|:StrapsPermission|) in place of the modal prompt.
 subagent's, and a yes allows that exact call once, for the same tool
 definition and working directory; the call still goes through the normal
 confirmation. These denials cannot be allowed this way: malformed answers, an
-unavailable provider, an oversized request, a missing tool definition, facts
-that cannot be computed, a missing await context, a change to a session
-transcript and a `registry_define` of `tool.ask_user` or `tool.ask_app`.
+unavailable first judge, a second judge that gave no answer
+(|straps-classifier-unfinished|), an oversized request, a missing tool
+definition, facts that cannot be computed, a missing await context, a change
+to a session transcript and a `registry_define` of `tool.ask_user` or
+`tool.ask_app`.
 
 `best_effort.objections = "agent"` sends every objection back to the agent
 with no prompt, even while you are present. `"prompt"`, the default, asks
@@ -1650,6 +1732,25 @@ and no instruction to the agent. While you are away, one of these calls goes
 back to the agent with an instruction to name the call in its reply for you to
 approve at a prompt after you return; `:StrapsClassifierAllow` and a caller's
 approval cannot allow it.
+
+Checks that did not finish ~                    *straps-classifier-unfinished*
+Under auto, when the first judge allows a possibly risky call and the second
+judge gives no answer, a prompt titled "classifier check not finished, run
+anyway: NAME" shows the reason. With `permission_review = "modal"`, the dialog
+asks "the classifier could not finish checking NAME. Run it anyway?" instead,
+and a paired phone shows the title. When the reason holds no cause, read the
+`detail:` line in |:StrapsClassifierAudit|. The user limits and code checks
+that follow the second judge still run first. When one of them stops the call,
+its result replaces this prompt.
+- A yes lets the call continue to the normal confirmation.
+- A no blocks it and records no objection, so a retry is assessed again.
+- `:StrapsClassifierAllow` and a caller's approval do not answer this prompt
+  or an objection that replaces it.
+- While you are away, with `objections = "agent"`, or when the run was
+  stopped, the call is denied.
+Without a second model or login, this prompt appears for every possibly risky
+call that the first judge allows, except reads and contained edits. Set the
+model, log in with `:StrapsLogin`, or set `second_judge = false`.
 
 Approving a call before it runs ~             *straps-classifier-approve_call*
 A plugin that showed you the exact text of a call and got your yes can answer
@@ -1667,7 +1768,9 @@ source block and a plan check that you approved.
 - The classifier still assesses the call, so the model still receives the
   input unless a code check answers first. A denial still refuses the call.
 - The approval does not answer the prompt of the four kinds of call in
-  |straps-classifier-code-checks|, for example a command that names `$NVIM`.
+  |straps-classifier-code-checks|, for example a command that names `$NVIM`,
+  or the prompt of a check that did not finish
+  (|straps-classifier-unfinished|).
 - A buffer holds one allowance. `approve_call` and `:StrapsClassifierAllow`
   share it, and the later one replaces the earlier one.
 - `remove()` clears an approval that no call used. Call it when the call ends
@@ -1727,7 +1830,8 @@ can decline a modal prompt.
 one line each, grouped by session, with subagents nested under the parent that
 spawned them. >
   <CR>  the full record: every question's probability, strongest first,
-        the token cost, and the exact state the model was given
+        in strict mode also the token cost and the exact state the
+        model was given
   o     open that session's transcript
   d     denies and asks only
   R     refresh
@@ -1736,24 +1840,26 @@ spawned them. >
 
                                                   *fn.classifier_audit_decide*
 Each row shows `DENY`, `ASK ` or ` ok `. `ASK ` marks a call that the auto
-classifier objected to, or that a best-effort code check stopped in any mode,
-and that the guard returned to the agent, put to you at the Yes/No prompt, or
-let run because you had allowed it with `:StrapsClassifierAllow` or its caller
-had approved it.
+classifier objected to or could not finish checking, or that a best-effort
+code check stopped in any mode, and that the guard returned to the agent, put
+to you at the Yes/No prompt, or let run because you had allowed it with
+`:StrapsClassifierAllow` or its caller had approved it.
 Afterwards the reason starts with `returned to agent: `, `approved: `,
 `approved before the call: ` (|straps-classifier-approve_call|; |:checkhealth|
-counts it as approved),
-`declined: `, `not used: ` (the guard did not use an early verdict,
-|straps-classifier-cost|, or the run of a call that you allowed with
-`:StrapsClassifierAllow` or that its caller approved stopped during the
-assessment) or `prompt failed: ` (the prompt raised an
-error and the call did not run), and the record view shows a `decision:` line
-(`pending` until you answer). The guard reports the answer through
-`fn.classifier_audit_decide(bufnr, record, decision)`, where `record` is the
-table `fn.classifier_audit` returned and a nil `decision` clears `not used`;
-redefine both together. The |:checkhealth| ask count leaves out `not used`.
-The record's `battery:` line names the question set (`ask` there means the
-`ask_user` battery), and its `action:` line the verdict.
+counts it as approved), `declined: `, `not used: ` (the guard did not use an
+early verdict, |straps-classifier-cost|, or the run of a call that you allowed
+with `:StrapsClassifierAllow` or that its caller approved stopped during the
+assessment, or the run stopped while the prompt was open) or `prompt failed: `
+(the prompt raised an error and the call did not run), and the record view
+shows a `decision:` line (`pending` until you answer). The guard reports the
+answer through `fn.classifier_audit_decide(bufnr, record, decision,
+prompted)`, where `record` is the table `fn.classifier_audit` returned, a nil
+`decision` clears `not used`, and `prompted` is true when the guard opened a
+prompt; redefine both together. The default definitions also write the prompt
+log, so a redefinition that does not call `straps_classifier.audit` writes
+none. The |:checkhealth| ask count leaves out `not used`. The record's
+`battery:` line names the question set (`ask` there means the `ask_user`
+battery), and its `action:` line the verdict.
 
 A second `:StrapsClassifierAudit` focuses the window already showing the
 audit. `<CR>` shows the record in `straps://classifier/record/<seq>` and
@@ -1802,6 +1908,7 @@ numbers. Deny patterns must form a list of valid Lua patterns. The defaults:
     max_state_bytes = 4000,
     ask_state_bytes = 16000,
     audit_limit = 500,
+    prompt_log = true,
     on_verdict = nil,
     best_effort = false,
   })
@@ -1812,8 +1919,9 @@ models                                              *straps-classifier-models*
     `model` takes precedence. The classifier has no default model IDs.
     Without a first model, the classifier denies calls that require an
     assessment. A missing second model leaves low-risk calls unchanged.
-    The classifier denies risky calls that need a second assessment and
-    keeps the first judge's prompt for an uncertain objection.
+    Risky calls that need a second assessment prompt you
+    (|straps-classifier-unfinished|), and an uncertain objection keeps the
+    first judge's prompt.
 model                                                *straps-classifier-model*
     Optional TypeSafe model name. Overrides `models.typesafe`.
 endpoint                                          *straps-classifier-endpoint*
@@ -1871,6 +1979,33 @@ ask_state_bytes                            *straps-classifier-ask_state_bytes*
 audit_limit                                    *straps-classifier-audit_limit*
     Audit entries kept per session. Default 500. A value below 1 is refused
     with an ERROR notification, and the previous limit stays.
+prompt_log                                      *straps-classifier-prompt_log*
+    Boolean, default `true`. Saves JSON lines in
+    `stdpath("state")/straps-classifier/prompts.jsonl`. Strict mode writes no
+    line. The other modes write one for each:
+    - prompt and its answer. A prompt that closed because the run stopped
+      adds no line. One that closed because you went away has the decision
+      `returned to agent`;
+    - objection that an allowance answered;
+    - objection or code check that the guard returned to the agent because
+      you were away or `objections = "agent"` is set. An identical call that
+      is refused without another assessment adds no line;
+    - best-effort assessment denied because a judge gave no answer. An early
+      assessment that the guard dropped (|straps-classifier-cost|) has its
+      own line.
+    The directory has mode 700 and the file mode 600. After 1 MiB the file is
+    renamed to `prompts.jsonl.1`, which replaces the previous one. A line
+    holds the time, session file, tool, capability, action, reason, decision,
+    `prompted` (false when the guard opened no prompt, absent when a redefined
+    `fn.classifier_audit_decide` does not pass it), scores, the second judge's
+    result and `failure_detail` (|straps-classifier-records|). The classifier
+    adds no source, user message or input, except the variable's name in the
+    reason for a deletion under an unset variable. `failure_detail` can hold
+    the provider's text, which can quote part of a request. `false` writes
+    nothing. A failed write does not change a verdict;
+    `:checkhealth straps_classifier` shows the error, or says that
+    `fn.classifier_audit` or `fn.classifier_audit_decide` is redefined and may
+    write no line.
 on_verdict                                      *straps-classifier-on_verdict*
     `function(record)`, called off the tool path for each verdict. Default
     `nil`.

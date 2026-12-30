@@ -54,6 +54,28 @@ function M.validate(value)
   end
 end
 
+M.DETAIL_BYTES = 300
+
+function M.clean_detail(text)
+  text = text:gsub("%c+", " "):gsub("[Bb][Ee][Aa][Rr][Ee][Rr]%s+%S+", "[redacted]"):gsub("%f[%w]sk%-[%w_-]+", "[redacted]")
+  text = text:gsub("[%w_+/=-]+", function(run) return #run >= 32 and "[redacted]" or nil end)
+  text = vim.trim(require("straps.state").utf8_cut(vim.trim(text), M.DETAIL_BYTES))
+  return text ~= "" and text or nil
+end
+
+function M.http_error(status, body, include_plain_body)
+  local parts = { ("HTTP %d"):format(status) }
+  local ok, decoded = pcall(vim.json.decode, body)
+  local err = ok and type(decoded) == "table" and decoded.error
+  if type(err) == "table" then
+    for _, field in ipairs({ "type", "message" }) do
+      if type(err[field]) == "string" and err[field] ~= "" then parts[#parts + 1] = err[field] end
+    end
+  end
+  if include_plain_body and #parts == 1 and vim.trim(body) ~= "" then parts[2] = body end
+  return M.clean_detail(table.concat(parts, ": "))
+end
+
 local STATUS = "; :StrapsClassifierStatus shows whether it resolves"
 local ANTHROPIC_LOGIN = "the user must log in with :StrapsLogin anthropic" .. STATUS
 local OPENAI_LOGIN = "the user must log in with :StrapsLogin openai" .. STATUS
@@ -76,11 +98,16 @@ function M.is_missing_credential(text)
   return described[text] == true
 end
 
-function M.notify_missing_credential(text)
+function M.for_user(cause)
+  return (cause:gsub("the user must ", ""))
+end
+
+function M.notify_missing_credential(text, action)
   if notified or not described[text] then return end
   notified = true
   vim.schedule(function()
-    pcall(vim.notify, "straps_classifier: a tool call was denied: " .. text, vim.log.levels.WARN)
+    pcall(vim.notify, (action == "ask" and "straps_classifier: a tool call needs your answer: "
+      or "straps_classifier: a tool call was denied: ") .. M.for_user(text), vim.log.levels.WARN)
   end)
 end
 
@@ -245,6 +272,7 @@ end
 function M.anthropic_response(decoded, questions)
   if type(decoded) ~= "table" then return nil, "unparseable response" end
   if decoded.type == "error" or decoded.error ~= nil then return nil, "response indicates error" end
+  if decoded.stop_reason == "refusal" then return nil, "response refused" end
   if decoded.stop_reason ~= "end_turn" then
     return nil, "response did not finish (stop_reason " .. tostring(decoded.stop_reason) .. ")"
   end

@@ -48,6 +48,7 @@ describe("a denial for a missing credential", function()
     assert.equals(2, requests)
     assert.equals(1, #notices)
     assert.equals(vim.log.levels.WARN, notices[1].level)
+    assert.truthy(notices[1].text:find("a tool call was denied: ", 1, true))
     assert.truthy(notices[1].text:find("TYPESAFE_API_KEY", 1, true))
     assert.truthy(notices[1].text:find(":StrapsClassifierStatus", 1, true))
   end)
@@ -68,14 +69,14 @@ describe("a denial for a missing credential", function()
   it("names the second judge's login and the option that turns it off", function()
     judge_cause = "no Anthropic provider key"
     local action, reason = verdict({ second_judge = { name = "anthropic" }, adapter = { name = "typesafe", votes = 1 } })
-    assert.equals("deny", action)
-    assert.truthy(reason:find("second judge", 1, true))
-    assert.truthy(reason:find(":StrapsLogin anthropic", 1, true))
+    assert.equals("ask", action)
+    assert.truthy(reason:find("the second judge (offline-anthropic) gave no answer (no Anthropic provider key; log in with :StrapsLogin anthropic", 1, true), reason)
     assert.truthy(reason:find("best_effort.second_judge = false", 1, true))
     assert.equals(1, #notices)
+    assert.truthy(notices[1].text:find("a tool call needs your answer: no Anthropic provider key; log in with", 1, true), notices[1].text)
     judge_cause = "HTTP 401"
     local _, other = verdict({ second_judge = { name = "anthropic" }, adapter = { name = "typesafe", votes = 1 } })
-    assert.truthy(other:find("unavailable (HTTP 401); inspect", 1, true))
+    assert.truthy(other:find("gave no answer (HTTP 401)", 1, true))
     assert.is_nil(other:find("second_judge = false", 1, true))
   end)
   it("leaves other causes unchanged and does not notify", function()
@@ -144,5 +145,39 @@ describe("a strict denial for a missing key", function()
     assert.truthy(reason:find(":StrapsClassifierStatus", 1, true))
     assert.equals(1, #notices)
     assert.equals("no API key", audited[1].failure)
+  end)
+  it("shows only the short cause and keeps the provider's text in the audit record", function()
+    require("straps_classifier.entries").register()
+    local audited, seen, logged = nil, nil, nil
+    local call, effective, try_call, cause = registry.call, plugin.effective, registry.try_call, nil
+    finally(function() registry.call, plugin.effective, registry.try_call = call, effective, try_call end)
+    plugin.effective = function()
+      return vim.tbl_extend("force", vim.deepcopy(plugin.config), { models = helpers.models, best_effort = false,
+        on_verdict = function(record) seen = record end })
+    end
+    registry.call = function(name, ...)
+      if name == "fn.typesafe" then
+        if cause == "PROVIDER TEXT raised" then error(cause, 0) end
+        return nil, cause
+      end
+      return call(name, ...)
+    end
+    registry.try_call = function(name, ...)
+      if name == "fn.classifier_audit" then audited = select(2, ...) end
+      if name == "fn.log" then logged = select(1, ...) end
+      return try_call(name, ...)
+    end
+    local buf = require("straps.state").new_session()
+    for text, short in pairs({ ["HTTP 422: PROVIDER TEXT"] = "HTTP 422", ["unparseable response"] = "unparseable response",
+      ["PROVIDER TEXT raised"] = "the transport raised an error" }) do
+      cause, seen = text, nil
+      local _, reason = call("fn.risk_verdict", "bash", { command = "make" }, { bufnr = buf, await = function() end })
+      vim.wait(1000, function() return seen ~= nil end)
+      assert.equals(short, reason)
+      assert.equals(short, audited.failure)
+      assert.equals(text, audited.failure_detail)
+      assert.is_nil(seen.failure_detail)
+      assert.is_nil(vim.json.encode({ seen, logged }):find("PROVIDER TEXT", 1, true))
+    end
   end)
 end)

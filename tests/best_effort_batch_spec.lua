@@ -31,7 +31,7 @@ local function start(inputs, script, parent)
       order[#order + 1] = id
       if step.raise_once and verdicts[id] == 1 then error("fixture verdict failure", 0) end
       if step.after then step.after() end
-      return step.action or "ok", step.reason or "fixture", step.seq and { seq = step.seq } or nil
+      return step.action or "ok", step.reason or "fixture", step.seq and { seq = step.seq } or nil, nil, step.unfinished
     end,
     run = function(input) ran[#ran + 1] = input.id return "ran " .. input.id end,
   }
@@ -240,6 +240,23 @@ describe("a read-only batch", function()
     assert.same({ "ran 1", "ran 2" }, finish())
     assert.is_true(vim.tbl_contains(order, "prompt"))
     assert.same({ 1, 2 }, verdicts)
+  end)
+
+  it("keeps the mark of an unfinished check from the early assessment", function()
+    local ask, best = entries.ask_override, require("straps_classifier").effective
+    local plugin, seen = require("straps_classifier"), {}
+    entries.ask_override = function(_, _, _, _, unfinished) seen[#seen + 1] = unfinished == true return false end
+    plugin.effective = function(...)
+      local cfg = vim.deepcopy(best(...))
+      cfg.best_effort.objections = "prompt"
+      return cfg
+    end
+    finally(function() entries.ask_override, plugin.effective = ask, best end)
+    start(ids(2), { [1] = { action = "ask", unfinished = true } })
+    finish()
+    assert.same({ true }, seen)
+    assert.equals(1, verdicts[1])
+    assert.equals(0, #entries.recent_objections(buf))
   end)
 
   it("keeps each verdict with its call when another batch hook changes the calls", function()

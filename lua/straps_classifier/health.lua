@@ -21,15 +21,16 @@ function M.check()
     local resolves = { anthropic = "straps Anthropic provider key resolves", openai = "straps OpenAI provider key resolves" }
     health.ok(resolves[s.adapter] or "fn.typesafe_api_key resolves")
   else
-    health.warn("no key; every classified tool call is denied: " .. tostring(s.api_key_error))
+    health.warn("no key; calls requiring an assessment are denied: " .. tostring(s.api_key_error))
   end
   local judge = s.second_judge
   if judge and not judge.model then
-    health.warn("second judge: " .. judge.error .. "; risky calls are denied")
+    health.warn("second judge: " .. judge.error .. "; " .. require("straps_classifier.second_judge").WITHOUT_ANSWER)
   elseif judge and judge.api_key then
     health.ok("second judge: " .. judge.name .. " (" .. judge.model .. ")")
   elseif judge then
-    health.warn("second judge: no " .. judge.name .. " login; risky calls are denied. Log in with :StrapsLogin " .. judge.name
+    health.warn("second judge: no " .. judge.name .. " login; " .. require("straps_classifier.second_judge").WITHOUT_ANSWER
+      .. ". Log in with :StrapsLogin " .. judge.name
       .. " or set best_effort.second_judge = false")
   end
 
@@ -41,6 +42,20 @@ function M.check()
   table.sort(names)
   for _, cause in ipairs(names) do
     health.info(("failure %s: %d"):format(cause, causes[cause]))
+  end
+
+  health.start("straps_classifier: prompt log")
+  local log = require("straps_classifier.prompt_log")
+  if not log.enabled() then
+    health.info("off (prompt_log = false)")
+  elseif not require("straps_classifier").effective().best_effort then
+    health.info("strict mode opens no prompts and writes no prompt log")
+  elseif not (require("straps.registry").is_default("fn.classifier_audit") and require("straps.registry").is_default("fn.classifier_audit_decide")) then
+    health.info("fn.classifier_audit or fn.classifier_audit_decide is redefined; it may write no prompt log")
+  elseif log.last_error() then
+    health.warn("last write to " .. log.path() .. " failed: " .. log.last_error())
+  else
+    health.ok("prompts are saved in " .. log.path())
   end
 end
 

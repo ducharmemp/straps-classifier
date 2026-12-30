@@ -178,7 +178,7 @@ local cases = {
 
 local outcomes = {
   object = { "ask", "assessment found effect secret exposed; remove that effect (ordering 2 of 2)", 2 },
-  malformed = { "deny", "assessment unavailable; inspect classifier transport status before retrying", 2 },
+  malformed = { "deny", "assessment unavailable (answer unreadable); inspect classifier transport status before retrying", 2 },
   oversized = { "deny", "complete classification request exceeds its bound", 0 },
   allow = { "ok", "best-effort policy assessment permits the operation; effects are not proven", 2 },
 }

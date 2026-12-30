@@ -266,7 +266,8 @@ describe("best-effort verdict metadata and transport", function()
           end
         end
       end
-      assert.same(vim.tbl_extend("force", expected, { digest = vim.inspect(input):sub(1, 400) }), audit)
+      local detail = { ["provider throw"] = "the transport raised an error", ["provider absent"] = "no answer" }
+      assert.same(vim.tbl_extend("force", expected, { digest = vim.inspect(input):sub(1, 400), failure_detail = detail[case[1]] }), audit)
       assert.is_true(type(audit.ms) == "number" and audit.ms >= 0)
       assert.same(expected, records.callback)
       assert.same(vim.tbl_extend("force", { ev = "classify" }, expected), logged(records))

@@ -18,7 +18,7 @@ nix develop --no-write-lock-file -c tests/sandbox.sh tests/guard_spec.lua     # 
 STRAPS_ROOT=../straps nix develop --no-write-lock-file -c tests/sandbox.sh    # against a Straps checkout
 ```
 
-Without `STRAPS_ROOT`, the tests use the Straps revision in `flake.lock` (`0704ecb5`), which has `registry.is_default` (`:help straps-classifier-requirements`). Pass `--jobs N` before an explicit list of spec paths to run up to N workers in one sandbox. Each worker gets a private home and curl responder.
+Without `STRAPS_ROOT`, the tests use the Straps revision in `flake.lock` (`15d52bf1`), which has `registry.is_default` (`:help straps-classifier-requirements`). Pass `--jobs N` before an explicit list of spec paths to run up to N workers in one sandbox. Each worker gets a private home and curl responder.
 
 On Linux, `tests/sandbox.sh` requires a running systemd user manager with cgroup v2 resource controllers.
 It starts a transient user service with 8 GiB of memory, no swap, a CPU quota of 400%, 512 tasks, and a
@@ -53,6 +53,8 @@ runs `tests/run.sh` inside the nix build sandbox with `STRAPS_ROOT` set to the f
 unless `CLASSIFIER_TEST_NO_NETWORK=1` (set by `tests/sandbox.sh` and the Linux flake check) or
 `CLASSIFIER_TEST_UNSANDBOXED=1` is set. The Darwin flake check sets `CLASSIFIER_TEST_UNSANDBOXED=1`, so the network and
 Nix daemon checks in `sandbox_spec.lua` pend there.
+
+The `tests-nightly` check runs the same tests on the Neovim nightly that `flake.lock` pins, on every system except `x86_64-darwin`. A weekly CI run uses the newest nightly.
 
 `live_spec.lua` is the only networked spec and pends inside the sandbox. Run it outside, with a key:
 

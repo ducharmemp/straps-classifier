@@ -5,12 +5,16 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     straps.url = "git+https://github.com/ducharmemp/straps";
     straps.inputs.nixpkgs.follows = "nixpkgs";
+    neovim-nightly-overlay.url = "github:nix-community/neovim-nightly-overlay";
   };
 
-  outputs = { self, nixpkgs, straps }:
+  outputs = { self, nixpkgs, straps, ... }@inputs:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      nightlyPackages = system: inputs.neovim-nightly-overlay.inputs.nixpkgs.legacyPackages.${system}.extend (_: _: {
+        neovim-unwrapped = inputs.neovim-nightly-overlay.packages.${system}.default;
+      });
 
       mkClassifier = pkgs: pkgs.vimUtils.buildVimPlugin {
         pname = "straps-classifier";
@@ -103,22 +107,30 @@
         default = straps-classifier;
       };
 
-      checks = forAllSystems (pkgs: {
-        tests = pkgs.stdenvNoCC.mkDerivation {
-          name = "straps-classifier-tests";
-          src = self;
-          nativeBuildInputs = [
-            pkgs.neovim pkgs.git pkgs.jujutsu pkgs.coreutils
-            pkgs.luajitPackages.busted pkgs.luajitPackages.nlua
-          ];
-          dontBuild = true;
-          doCheck = true;
-          checkPhase = ''
-            ${if pkgs.stdenv.hostPlatform.isLinux then "CLASSIFIER_TEST_NO_NETWORK=1" else "CLASSIFIER_TEST_UNSANDBOXED=1"} STRAPS_ROOT=${straps} bash tests/run.sh
-          '';
-          installPhase = "touch $out";
-        };
-      });
+      checks = nixpkgs.lib.genAttrs systems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          mkTests = pkgs: pkgs.stdenvNoCC.mkDerivation {
+            name = "straps-classifier-tests";
+            src = self;
+            nativeBuildInputs = [
+              pkgs.neovim pkgs.git pkgs.jujutsu pkgs.coreutils
+              pkgs.luajitPackages.busted pkgs.luajitPackages.nlua
+            ];
+            dontBuild = true;
+            doCheck = true;
+            checkPhase = ''
+              ${if pkgs.stdenv.hostPlatform.isLinux then "CLASSIFIER_TEST_NO_NETWORK=1" else "CLASSIFIER_TEST_UNSANDBOXED=1"} STRAPS_ROOT=${straps} bash tests/run.sh
+            '';
+            installPhase = "touch $out";
+          };
+        in
+        {
+          tests = mkTests pkgs;
+        }
+        // nixpkgs.lib.optionalAttrs (inputs.neovim-nightly-overlay.packages ? ${system}) {
+          tests-nightly = mkTests (nightlyPackages system);
+        });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {

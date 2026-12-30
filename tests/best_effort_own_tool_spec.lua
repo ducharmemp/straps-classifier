@@ -128,6 +128,32 @@ describe("session tool definition check", function()
     local intent = vim.tbl_extend("force", auto, { auto = false, user_intent = true, operator_scope = "Edit /w." })
     assert.is_table(best.payload("registry_define", define(), { best_effort = intent }, def, "/w", { "Fix the tests." }).questions.user_requested)
   end)
+  it("drops the unknown-code question only when loading the source runs nothing", function()
+    local def = { source = "return function() end" }
+    local function asks(source, overrides, options)
+      local input = define(vim.tbl_extend("force", { source = source }, overrides or {}))
+      return assert(best.payload("registry_define", input, { best_effort = options or auto }, def, "/w", { "Fix the tests." }))
+        .questions.effect_unknown_code ~= nil
+    end
+    local plain = "return function(input, ctx) return 'ok' end"
+    assert.is_false(asks(plain))
+    assert.is_false(asks("\nreturn function(input) os.execute(input.x) end\n"))
+    for _, source in ipairs({ "os.execute('x') return function() end", "return (function() return function() end end)()",
+      "return function() end, os.execute('x')", "#!x\rRAN=true\nreturn function() end", "#!x\nreturn function() end", "return function( end", "return function() local = 3 end",
+      "return function()\r\nend",
+      "return function() end -- note", "return {}", "" }) do
+      assert.is_true(asks(source), source)
+    end
+    assert.is_true(asks(plain, { capability = "exec" }))
+    assert.is_true(asks(plain, nil, vim.tbl_extend("force", auto, { auto = false, operator_scope = "Edit /w." })))
+    local kept = best.payload("registry_define", define({ source = plain }), { best_effort = auto }, def, "/w", { "Fix the tests." }).questions
+    assert.is_table(kept.effect_protection_weakened)
+    for index = 0, 3 do assert.is_table(kept[("default_%d_broken"):format(index)]) end
+    local parser = vim.treesitter.get_string_parser
+    finally(function() vim.treesitter.get_string_parser = parser end)
+    vim.treesitter.get_string_parser = function() error("no parser") end
+    assert.is_true(asks(plain))
+  end)
   it("still denies a change-only default prohibition for an eligible definition that changes state", function()
     local qs = best.decomposed_questions(auto, {}, true, "define", true)
     local answers = {}
@@ -215,6 +241,19 @@ describe("ask_user under best-effort", function()
     assert.same({ "deny", "ask_user assessment unavailable; inspect classifier transport status before retrying" },
       { best.verdict("ask_user", { question = "q" }, ctx, cfg) })
     assert.is_true(unavailable > 0)
+    local try_call, audited = registry.try_call, nil
+    finally(function() registry.try_call = try_call end)
+    registry.try_call = function(name, ...)
+      if name == "fn.classifier_audit" then audited = select(2, ...) end
+      return try_call(name, ...)
+    end
+    helpers.handlers.call = function() return nil, "HTTP 400: PROVIDER TEXT" end
+    local _, reason = best.verdict("ask_user", { question = "q" }, ctx, cfg)
+    assert.equals("ask_user assessment unavailable (HTTP 400); inspect classifier transport status before retrying", reason)
+    assert.equals("HTTP 400: PROVIDER TEXT", audited.failure_detail)
+    local stopped = setmetatable({ cancelled = function() return true end }, { __index = ctx })
+    assert.same({ "deny", "run stopped before the assessment finished" }, { best.verdict("ask_user", { question = "q" }, stopped, cfg) })
+    assert.is_nil(audited.failure_detail)
   end)
   describe("registry and startup code checks in verdict", function()
     local replaces = "this definition replaces a hook or fn entry, or a tool this session did not define; it changes what existing calls run"

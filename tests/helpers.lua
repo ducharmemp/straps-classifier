@@ -104,7 +104,7 @@ function curl.respond(source)
     "  if f then f:close() end",
     "  return state == 'Z' or vim.uv.kill(stub, 0) ~= 0",
     "end",
-    "if stub then vim.uv.new_timer():start(100, 100, function() if stub_gone() then os.exit(1) end end) end",
+    "if stub then vim.uv.new_timer():start(100, 100, function() if stub_gone() then vim.uv.kill(vim.uv.os_getpid(), 9) end end) end",
     "local function read(name) local f = io.open(dir .. '/' .. name, 'rb') if not f then return nil end local t = f:read('*a') f:close() return t end",
     "local function write(name, text) local f = assert(io.open(dir .. '/' .. name, 'wb')) f:write(text) f:close() end",
     "local argv = vim.split(read('argv') or '', '\\0', { plain = true })",

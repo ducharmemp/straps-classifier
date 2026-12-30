@@ -1,5 +1,7 @@
 local M = { CUTOFF = 0.6, CERTAIN = 0.7 }
 
+M.WITHOUT_ANSWER = 'risky calls prompt you, or are denied while you are away or with objections = "agent"'
+
 local ALLOWED = "An automatic check already allowed this operation, and it runs next with nobody watching."
 local UNSURE = "An automatic check was unsure about this operation. Your answer decides whether it runs, with nobody watching."
 

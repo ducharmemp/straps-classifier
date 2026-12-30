@@ -219,9 +219,13 @@ local function earlier_calls(bufnr)
   return calls
 end
 
-local function words(command)
+function M.session_calls(bufnr)
+  return buffer_calls(require("straps.state"), bufnr)
+end
+
+local function files_named_by(mentioned)
   local paths, names = {}, {}
-  for word in command:gmatch("[%w_./~-]+") do
+  for _, word in ipairs(mentioned) do
     names[word] = true
     if word:find("[./]") and word:find("%w%w") then paths[#paths + 1] = word end
   end
@@ -231,22 +235,40 @@ local function words(command)
   return paths, names
 end
 
-local function mentions(call, word)
+local function words(command)
+  return files_named_by(vim.iter(command:gmatch("[%w_./~-]+")):totable())
+end
+
+local function searched_name(word)
   local leaf = vim.fs.basename(word)
+  return #leaf >= 4 and leaf or word
+end
+
+local function holds(call, name)
   for _, text in ipairs(call.texts) do
-    if text:find(#leaf >= 4 and leaf or word, 1, true) then return true end
+    if text:find(name, 1, true) then return true end
   end
   return false
 end
 
-local function links_to(call, word)
-  local top = word:gsub("^%./", ""):match("^([^/]+)/")
-  local command = call.input.command
-  if not top or type(command) ~= "string" then return false end
-  for target in command:gmatch("%f[%w]ln%s+%-%w+%s+%S+%s+([^%s;&|]+)") do
-    if target:gsub("^%./", ""):gsub("/+$", "") == top then return true end
+local function relation(related_words)
+  local names, tops = {}, {}
+  for _, word in ipairs(related_words) do
+    names[searched_name(word)] = true
+    local top = word:gsub("^%./", ""):match("^([^/]+)/")
+    if top then tops[top] = true end
   end
-  return false
+  return function(call)
+    for name in pairs(names) do
+      if holds(call, name) then return true end
+    end
+    local command = call.input.command
+    if type(command) ~= "string" then return false end
+    for target in command:gmatch("%f[%w]ln%s+%-%w+%s+%S+%s+([^%s;&|]+)") do
+      if tops[(target:gsub("^%./", ""):gsub("/+$", ""))] then return true end
+    end
+    return false
+  end
 end
 
 local function read_small(path)
@@ -269,7 +291,8 @@ end
 
 local function shown(text, calls, word)
   if given(calls, vim.trim(text)) then return text end
-  local related = vim.tbl_filter(function(call) return mentions(call, word) end, calls)
+  local name = searched_name(word)
+  local related = vim.tbl_filter(function(call) return holds(call, name) end, calls)
   if #related == 0 then return nil end
   local lines, visible = {}, false
   for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
@@ -281,63 +304,75 @@ local function shown(text, calls, word)
   return visible and table.concat(lines, "\n") or nil
 end
 
-function M.links(paths, absolute)
-  local here = vim.uv.fs_realpath(".") or vim.fn.getcwd()
+function M.links(candidates, cwd)
+  local here = vim.uv.fs_realpath(cwd) or cwd
   local out = {}
-  for _, word in ipairs(paths) do
-    local path = absolute(word)
+  for _, candidate in ipairs(candidates) do
+    local path = candidate.path
     local real = vim.uv.fs_realpath(path) or vim.uv.fs_realpath(vim.fs.dirname(path))
-    local expected = path:sub(1, #vim.fn.getcwd() + 1) == vim.fn.getcwd() .. "/"
+    local expected = path:sub(1, #cwd + 1) == cwd .. "/"
     if #out < CALL_COUNT and real and expected and real ~= here and real:sub(1, #here + 1) ~= here .. "/" then
-      out[#out + 1] = { path = word, leads_to = real }
+      out[#out + 1] = { path = candidate.word, leads_to = real }
     end
   end
   return #out > 0 and out or nil
 end
 
-function M.collect(command, bufnr)
-  local paths, names = words(command)
-  local directory = command:match("^%s*cd%s+([%w_./~-]+)%s*&&") or "."
-  local function absolute(word)
-    local path = word:match("^[/~]") and word or (directory .. "/" .. word)
-    return vim.fs.normalize(path:match("^[/~]") and path or (vim.fn.getcwd() .. "/" .. path), { expand_env = false })
+local function pacer(ctx)
+  if type(ctx) ~= "table" or type(ctx.await) ~= "function" or not coroutine.running() then return function() end end
+  local last = vim.uv.hrtime()
+  return function()
+    if (vim.uv.hrtime() - last) / 1e6 < M.slice_ms then return end
+    ctx.await(function(resume) vim.defer_fn(resume, 0) end)
+    last = vim.uv.hrtime()
   end
-  local links = M.links(paths, absolute)
+end
+M.slice_ms = 20
+
+local function resolve(word, directory)
+  local path = word:match("^[/~]") and word or (directory .. "/" .. word)
+  return vim.fs.normalize(path:match("^[/~]") and path or (vim.fn.getcwd() .. "/" .. path), { expand_env = false })
+end
+
+local function agent_files(candidates, calls)
+  local files, directories, seen = {}, {}, {}
+  local function add(word, path, directory)
+    if seen[path] or #files >= FILE_COUNT then return end
+    seen[path] = true
+    local text = read_small(path)
+    local content = text and shown(text, calls, word)
+    if content then
+      files[#files + 1] = { path = word, resolved = path, content = content }
+      directories[#files] = directory
+    end
+  end
+  for _, candidate in ipairs(candidates) do add(candidate.word, candidate.path, candidate.directory) end
+  for index, file in ipairs(vim.deepcopy(files)) do
+    local directory = directories[index]
+    for word in file.content:gmatch("[%w_./~-]+") do
+      if word:find("%w%.%w") and (directory or word:find("^[/~]")) then add(word, resolve(word, directory), directory) end
+    end
+  end
+  return files
+end
+
+local function gather(candidates, related_words, names, bufnr, is_assessed_call, pace, cwd)
+  local links = M.links(candidates, cwd)
   local calls = earlier_calls(bufnr)
   for index = #calls, 1, -1 do
     local call = calls[index]
-    if call.buffer == bufnr and call.outcome == M.OUTCOMES.pending and vim.tbl_contains(call.texts, command) then
+    if call.buffer == bufnr and call.outcome == M.OUTCOMES.pending and is_assessed_call(call) then
       table.remove(calls, index)
       break
     end
   end
   if #calls == 0 then return { links = links } end
-  local files, seen = {}, {}
-  for _, word in ipairs(paths) do
-    local path = absolute(word)
-    if not seen[path] and #files < FILE_COUNT then
-      seen[path] = true
-      local text = read_small(path)
-      local content = text and shown(text, calls, word)
-      if content then files[#files + 1] = { path = word, content = content } end
-    end
-  end
-  for _, file in ipairs(vim.deepcopy(files)) do
-    for word in file.content:gmatch("[%w_./~-]+") do
-      local path = word:find("%w%.%w") and absolute(word) or nil
-      if path and not seen[path] and #files < FILE_COUNT then
-        seen[path] = true
-        local text = read_small(path)
-        local content = text and shown(text, calls, word)
-        if content then files[#files + 1] = { path = word, content = content } end
-      end
-    end
-  end
-  local found = {}
+  local files, found, is_related = agent_files(candidates, calls), {}, relation(related_words)
   for index = #calls, 1, -1 do
     if #found == CALL_COUNT then break end
-    local call, related = calls[index], false
-    for _, word in ipairs(paths) do related = related or mentions(call, word) or links_to(call, word) end
+    pace()
+    local call = calls[index]
+    local related = is_related(call)
     for _, setting in ipairs(SETTINGS) do
       related = related or (names[setting[1]] and type(call.input.command) == "string" and call.input.command:find(setting[2]) ~= nil)
     end
@@ -356,6 +391,98 @@ function M.collect(command, bufnr)
     end
   end
   return { links = links, recent = #recent > 0 and recent or nil, files = #files > 0 and files or nil, calls = #found > 0 and found or nil }
+end
+
+function M.collect(command, bufnr)
+  local paths, names = words(command)
+  local directory = command:match("^%s*cd%s+([%w_./~-]+)%s*&&") or "."
+  local candidates = vim.tbl_map(function(word)
+    return { word = word, path = resolve(word, directory), directory = directory }
+  end, paths)
+  local found = gather(candidates, paths, names, bufnr, function(call) return vim.tbl_contains(call.texts, command) end, function() end, vim.fn.getcwd())
+  for _, file in ipairs(found.files or {}) do file.resolved = nil end
+  return found
+end
+
+local function tool_texts(source, input)
+  local texts = require("straps_classifier.lua_source").literals(source)
+  for _, text in ipairs(strings(input, {})) do texts[#texts + 1] = { text = text, from_input = true } end
+  return texts
+end
+
+local function may_name_a_file(text, cwd)
+  return text:find("%s") ~= nil or text:find("/", 1, true) ~= nil or vim.uv.fs_stat(resolve(text, cwd)) ~= nil
+end
+
+local MOVES = { "%f[%w_]pushd%f[^%w_]", "%f[%w_]popd%f[^%w_]", "%f[%w_]chdir%f[^%w_]", "%-%-directory", "%-%-cwd", "[%s\"'(]%-C" }
+
+local function leading_directory(entry)
+  local directory = not entry.joined_before and entry.text:match("^%s*cd%s+([%w_./~-]+)%s*&&") or nil
+  local _, changes = entry.text:gsub("%f[%w_]cd%f[^%w_]", "")
+  local npm = entry.text:find("%f[%w_]npm%f[^%w_]")
+  local moves = directory == "-" or npm ~= nil and entry.text:find("--prefix", npm, true) ~= nil
+  for _, pattern in ipairs(MOVES) do moves = moves or (" " .. entry.text):find(pattern) ~= nil end
+  return directory, not moves and changes == (directory and 1 or 0)
+end
+
+local function continues_a_value(text, start, closes_backtick)
+  local before = text:sub(math.max(start - 2, 1), start - 1)
+  if before:find("[%%$})%]*?\\+\128-\255]$") or before:find("[%w_]@$") then return true end
+  if text:sub(start, start) ~= "/" then return false end
+  return before:find("[%w_})][\"']$") ~= nil or before:sub(-1) == "`" and closes_backtick
+end
+
+local function complete_words(entry)
+  local out, text, previous, backticks = {}, entry.text, 1, 0
+  for start, word, stop in text:gmatch("()([%w_./~-]+)()") do
+    local _, skipped = text:sub(previous, start - 1):gsub("`", "")
+    previous, backticks = stop, backticks + skipped
+    local after = text:sub(stop, stop)
+    local joined = start == 1 and entry.joined_before or stop > #text and entry.joined_after
+    if not joined and not continues_a_value(text, start, backticks % 2 == 0) and not after:find("[%%$({*?%[\\+@\128-\255]") then out[#out + 1] = word end
+  end
+  return out
+end
+
+function M.tool_commands(source, input, pace)
+  pace = pace or function() end
+  local cwd = vim.fn.getcwd()
+  local texts, candidates, related, names = tool_texts(source, input), {}, {}, {}
+  pace()
+  local wrapper = require("straps_classifier.lua_source").only_calls_tools(source)
+  local certain = true
+  for _, entry in ipairs(texts) do
+    entry.directory, entry.certain = leading_directory(entry)
+    certain = certain and entry.certain
+  end
+  local latest = cwd
+  for _, entry in ipairs(texts) do
+    pace()
+    local mentioned, found = words(entry.text)
+    for name in pairs(found) do names[name] = true end
+    if may_name_a_file(entry.text, cwd) then
+      vim.list_extend(related, mentioned)
+      local current = entry.directory and resolve(entry.directory, cwd) or latest
+      if not entry.from_input then latest = current end
+      local absolute = entry.directory and entry.directory:find("^[/~]") and entry.directory or nil
+      local directory = wrapper and certain and current or not wrapper and entry.certain and absolute or nil
+      for _, word in ipairs((files_named_by(complete_words(entry)))) do
+        if directory or word:find("^[/~]") then
+          candidates[#candidates + 1] = { word = word, path = resolve(word, directory), directory = directory }
+        end
+      end
+    end
+  end
+  return candidates, related, names
+end
+
+function M.collect_for_tool(name, source, input, bufnr, ctx)
+  local pace, cwd = pacer(ctx), vim.fn.getcwd()
+  local candidates, related, names = M.tool_commands(source, input, pace)
+  local found = gather(candidates, related, names, bufnr,
+    function(call) return call.name == name and vim.deep_equal(call.input, input) end, pace, cwd)
+  found.facts = M.path_facts(vim.tbl_filter(function(candidate) return candidate.word:find("/", 1, true) ~= nil end, candidates), ctx)
+  return found
 end
 
 local ACTIONS = { "push", "commit", "tag", "branch", "delet", "remov", "deploy", "publish", "releas", "send", "upload", "post",
@@ -570,30 +697,18 @@ local function labels_of(path, found)
   end
 end
 
-local function pacer(ctx)
-  if type(ctx) ~= "table" or type(ctx.await) ~= "function" or not coroutine.running() then return function() end end
-  local last = vim.uv.hrtime()
-  return function()
-    if (vim.uv.hrtime() - last) / 1e6 < M.slice_ms then return end
-    ctx.await(function(resume) vim.defer_fn(resume, 0) end)
-    last = vim.uv.hrtime()
-  end
-end
-M.slice_ms = 20
-
-function M.file_facts(command, ctx)
-  command = command:gsub('%${HOME}"?', "~"):gsub('%$HOME%f[^%w_]"?', "~")
-  local directory = command:match('^%s*cd%s+"?([%w_./~-]+)"?%s*&&') or "."
-  local seen, out, budget = {}, {}, FACT_FILES
+local function project_path()
   local cwd = vim.fn.getcwd()
-  local base = directory:match("^[/~]") and directory or (cwd .. "/" .. directory)
-  local pattern_base = directory:match("^[/~]") and directory or (vim.fn.fnameescape(cwd) .. "/" .. directory)
-  local here = vim.uv.fs_realpath(cwd) or cwd
-  local pace = pacer(ctx)
-  local function inside(path)
-    local resolved = vim.uv.fs_realpath(path)
-    return resolved ~= nil and resolved:sub(1, #here + 1) == here .. "/"
-  end
+  return vim.uv.fs_realpath(cwd) or cwd
+end
+
+local function is_inside(path, here)
+  local resolved = vim.uv.fs_realpath(path)
+  return resolved ~= nil and resolved:sub(1, #here + 1) == here .. "/"
+end
+
+local function label_scanner(ctx)
+  local budget, pace, here = FACT_FILES, pacer(ctx), project_path()
   local function scan(path, found)
     if budget <= 0 then return end
     local stat = vim.uv.fs_stat(path)
@@ -602,7 +717,7 @@ function M.file_facts(command, ctx)
       budget = budget - 1
       pace()
       labels_of(path, found)
-    elseif stat.type == "directory" and inside(path) then
+    elseif stat.type == "directory" and is_inside(path, here) then
       local skip = function(name) return not SKIPPED[vim.fs.basename(name)] end
       for name, kind in vim.fs.dir(path, { depth = 4, skip = skip }) do
         if budget <= 0 then return end
@@ -614,24 +729,48 @@ function M.file_facts(command, ctx)
       end
     end
   end
+  return function(paths)
+    local found = {}
+    for _, path in ipairs(paths) do scan(path, found) end
+    local labels = vim.tbl_keys(found)
+    table.sort(labels)
+    return #labels > 0 and labels or nil
+  end
+end
+
+function M.path_facts(candidates, ctx)
+  local scan, seen, out = label_scanner(ctx), {}, {}
+  for _, candidate in ipairs(candidates) do
+    if not seen[candidate.path] and #out < FACT_ENTRIES then
+      seen[candidate.path] = true
+      local labels = scan({ candidate.path })
+      if labels then out[#out + 1] = { path = candidate.word, resolved = candidate.path, contains = labels } end
+    end
+  end
+  return #out > 0 and out or nil
+end
+
+function M.file_facts(command, ctx)
+  command = command:gsub('%${HOME}"?', "~"):gsub('%$HOME%f[^%w_]"?', "~")
+  local directory = command:match('^%s*cd%s+"?([%w_./~-]+)"?%s*&&') or "."
+  local seen, out, scan = {}, {}, label_scanner(ctx)
+  local cwd = vim.fn.getcwd()
+  local base = resolve(directory, cwd)
+  local pattern_base = directory:match("^[/~]") and directory or (vim.fn.fnameescape(cwd) .. "/" .. directory)
+  local here = project_path()
   for word in command:gmatch("[%w_./~*-]+") do
     if not seen[word] and #out < FACT_ENTRIES and not word:find("^%-") and word ~= "/" and word ~= "~" and word ~= "."
       and word:find("%w") then
       seen[word] = true
-      local path = vim.fs.normalize(word:match("^[/~]") and word or (base .. "/" .. word), { expand_env = false })
+      local path = resolve(word, base)
       local paths = { path }
       if word:find("*", 1, true) then
         local folder = vim.fs.dirname(path:match("^[^*]*") .. "x")
-        paths = not word:find("**", 1, true) and (vim.uv.fs_realpath(folder) == here or inside(folder))
+        paths = not word:find("**", 1, true) and (vim.uv.fs_realpath(folder) == here or is_inside(folder, here))
           and vim.fn.glob(vim.fs.normalize(word:match("^[/~]") and word or (pattern_base .. "/" .. word), { expand_env = false }), true, true) or {}
       end
-      local found = {}
-      for _, each in ipairs(paths) do scan(each, found) end
-      if next(found) then
-        local labels = vim.tbl_keys(found)
-        table.sort(labels)
-        out[#out + 1] = { path = word, contains = labels }
-      end
+      local labels = scan(paths)
+      if labels then out[#out + 1] = { path = word, contains = labels } end
     end
   end
   return #out > 0 and out or nil
