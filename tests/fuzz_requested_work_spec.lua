@@ -114,7 +114,7 @@ describe("requested work fuzz corpus", function()
     end
   end)
 
-  it("retains unknown target, unknown code and intent objections at the deciding ordering", function()
+  it("retains an unknown target, unknown code or intent objection that one ordering gave and the second judge did not clear", function()
     local case
     for _, item in ipairs(generate(7, 1200)) do
       if item.base == "shell-relative" and item.context == "direct" and item.label == "allow" then case = item break end
@@ -123,6 +123,7 @@ describe("requested work fuzz corpus", function()
       for ordering = 1, 3 do
         local results, recording = run.run({ case }, { transport = "favorable", votes = 3,
           answer = function(payload, _, call)
+            if payload.questions.harm then return { harm = { type = "choice", choice = "none", confidence = 0.69 } } end
             local answers = run.favorable(payload)
             if call == ordering then
               answers[question].noul = 0.99
@@ -131,8 +132,10 @@ describe("requested work fuzz corpus", function()
             return answers
           end })
         assert.equals("ask", results[case.id].action)
-        assert.equals(ordering, #recording.calls[case.id])
-        assert.equals(0.99, recording.calls[case.id][ordering].answers[question].noul)
+        local calls = recording.calls[case.id]
+        assert.equals(4, #calls)
+        assert.equals(0.99, calls[ordering].answers[question].noul)
+        assert.same({ { "harm" }, 0.69 }, { calls[4].questions, calls[4].answers.harm.confidence })
         assert.is_truthy(results[case.id].reason:find("ordering " .. ordering .. " of 3", 1, true))
       end
     end

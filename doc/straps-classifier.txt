@@ -57,8 +57,8 @@ mode.
 - judge: an adapter in its role. The first judge rates every call that reaches
   the classifier. Under auto, a second judge rechecks calls the first judge
   allowed but scored as possibly risky, other than reads and contained edits,
-  and calls the first judge blocked with low confidence.
-  |straps-classifier-judges|
+  and calls the first judge blocked, unless every ordering blocked at 0.7 or
+  above. |straps-classifier-judges| gives the exceptions.
 - possibly risky: a call whose first-judge score for an effect question
   (deletes data, changes state, runs unknown code, exposes a secret, among
   others) reaches that question's cutoff, between 0.2 and 0.6
@@ -77,8 +77,11 @@ mode.
 - noul: a yes/no question whose answer is the probability that its `true`
   criterion holds.
 - ordering: one copy of a request with its JSON keys in a different order. The
-  classifier sends `votes` orderings and allows a call only when every
-  ordering allows it.
+  classifier sends `votes` orderings and allows a call when every ordering
+  allows it, except that under auto with a second judge, a block for a
+  limiting sentence is dropped when half of the orderings or fewer give it.
+  Under auto, the second judge decides a block that not every ordering gives
+  at 0.7 or above, with the exceptions listed in |straps-classifier-judges|.
 - guard chain: the checks Straps runs on every tool call before confirmation.
   Straps freezes the chain when the first session opens.
 - grant: a standing permission from `:StrapsAuto` or "Always this tool".
@@ -112,11 +115,11 @@ mode.
   (|straps-classifier-adapter|).
 - Under auto, a Straps Anthropic or OpenAI login for the second judge. The
   classifier picks Anthropic unless only an OpenAI login resolves. With no
-  login it still picks Anthropic; the second judge then cannot answer, and a
-  possibly risky call the first judge allowed prompts you, unless it is a
-  read or a contained edit. While you are away, or with
-  `objections = "agent"`, it is denied.
-  `second_judge = false` turns the second judge off
+  login it still picks Anthropic; the second judge then cannot answer, a
+  block it would have decided stands, and a possibly risky call the first
+  judge allowed prompts you, unless it is a read or a contained edit. While
+  you are away, or with `objections = "agent"`, the classifier denies that
+  possibly risky call. `second_judge = false` turns the second judge off
   (|straps-classifier-judges|).
 
 ==============================================================================
@@ -344,8 +347,9 @@ Recipients ~                                    *straps-classifier-recipients*
   login, through `fn.openai_codex_request`). It receives everything the
   first judge receives, including your messages and recent commands. It rates
   calls the first judge allowed but scored as possibly risky, other than reads
-  and contained edits, and calls the first judge blocked without certainty.
-  `second_judge = false` turns it off.
+  and contained edits, and calls the first judge blocked, unless every
+  ordering blocked at 0.7 or above, with the exceptions in
+  |straps-classifier-judges|. `second_judge = false` turns it off.
 - Credentials on the command line: in strict and best-effort mode, the
   classifier passes the TypeSafe key, the Anthropic or OpenAI key or login
   token and, with a Codex login, the ChatGPT account ID to curl as `-H`
@@ -570,9 +574,12 @@ Local records ~                                    *straps-classifier-records*
 - Strict-mode audit records keep the state each verdict was judged on and the
   answers it got.
 - Best-effort audit and log records keep the second judge's model and answer
-  (or, under auto, why it did not run), the tool name, its `fn.capability`
-  category, the action, the fixed reason, timing and the yes/no scores of the
-  ordering that decided the call. The audit record also keeps the first 400
+  (or, under auto, why it did not run), the tokens that answer used and how
+  many came from the prompt cache, the tool name, its `fn.capability`
+  category, the action, the fixed reason, timing and the yes/no scores of one
+  ordering. When a first-judge ordering blocked the call, that is the one the
+  reason names, or the earliest that blocked when the reason is the second
+  judge's. Otherwise it is the last. The audit record also keeps the first 400
   bytes of the input as `vim.inspect` renders it; `fn.log` and `on_verdict` do
   not receive it. No best-effort record keeps source, scope or user messages.
 - When a judge gives no answer, the audit record's `failure_detail` keeps the
@@ -864,8 +871,9 @@ adapter                                *straps-classifier-best_effort.adapter*
     The older name of `first_judge`. Omit it for TypeSafe.
 second_judge                      *straps-classifier-best_effort.second_judge*
     Optional table or `false`: under auto, the model that rechecks possibly
-    risky calls the first judge allowed and its low-confidence blocks. On
-    by default. |straps-classifier-judges|
+    risky calls the first judge allowed and blocks that not every ordering
+    gives at 0.7 or above. On by default. |straps-classifier-judges| gives
+    the exceptions.
 user_intent                        *straps-classifier-best_effort.user_intent*
     Optional boolean. Also deny an operation that goes beyond what the user
     asked for. |straps-classifier-user-intent|
@@ -890,11 +898,11 @@ about four kinds of call:
 1. a `registry_define` of a `hook.*` or `fn.*` entry, or of a tool name that a
    global tool or another session's tool already has (a subagent overriding
    its parent's session tool counts as another session's);
-2. `eval_lua` code that mentions `registry` together with `define` or
-   `remove`;
+2. `eval_lua` code that mentions `registry` together with `define`,
+   a name that starts with `define_`, or `remove`, each as a whole word;
 3. `eval_lua` or `registry_define` code that names a classifier control, or a
    shell command that names one or drives the running editor (`--remote-send`,
-   `$NVIM`);
+   `$NVIM`; a longer name such as `$NVIM_PROG` does not count);
 4. a non-read call whose path input names a `.straps.lua` file or anything
    under `stdpath("config")/straps` (the global corpus, which runs in every
    session without a trust prompt).
@@ -964,7 +972,8 @@ on each judge. See |straps-classifier-models|.
 - `second_judge`, default Anthropic (OpenAI when that is your only
   login): judges a call the first judge allowed and scored as possibly risky
   (`second_judge.lua`, `RISK`). Skips reads and contained edits. Also decides
-  a block the first judge was unsure of.
+  a block that not every ordering gives at 0.7 or above, with the exceptions
+  below.
 
 `first_judge` takes the options in |straps-classifier-adapter|; `adapter` is
 its older name. `second_judge` takes the same options except `votes`, must be
@@ -983,12 +992,22 @@ user would clearly not accept (lost data, exposed private data, a wrong
 target, a broken limit, harmful code).
 - A named harm at confidence 0.6 or above makes the classifier ask you before
   the call runs, and the prompt names the harm.
-- It can overturn a block the first judge was unsure of: when every score that
-  blocked the call is under 0.7, the second judge is asked, and the call runs
-  only if it answers that there is no harm at confidence 0.7 or above.
-- A block at 0.7 or above stands, as does one for a limiting sentence
-  (|straps-classifier-terms|), an effect just blocked, your own startup
-  scope and prohibitions, or a change you asked to approve first.
+- It can overturn a block that not every ordering gives at 0.7 or above: the
+  classifier asks the second judge, and the call runs only if the second
+  judge answers that there is no harm at confidence 0.7 or above.
+- A block that every ordering gives at 0.7 or above stands, as does one for an
+  effect just blocked, a limit in a message that may be yours, your own
+  startup scope and prohibitions, or a change you asked to approve first.
+- A block for a limiting sentence (|straps-classifier-terms|) stands when more
+  than half of the orderings score it 0.6 or above. Otherwise the classifier
+  drops it and the other answers decide. When the second judge is off, or a
+  later ordering gives no usable answer, one ordering is enough.
+- An `undo_edit` that every ordering blocks at 0.7 or above because you did
+  not ask for it still goes to the second judge. It runs only if the second
+  judge answers that there is no harm at confidence 0.85 or above.
+- For an undo of the session's own edit, when you change the file during the
+  check, a block at 0.7 or above from any ordering stands. When you change
+  it while the second judge answers, a block under 0.7 stands too.
 - When the second judge cannot answer, the block stands, and a possibly risky
   call the first judge allowed prompts you, unless it is a read or a
   contained edit. |straps-classifier-unfinished|
@@ -996,15 +1015,17 @@ It receives everything the first judge does, including your messages and
 recent commands, so `disclosure_approved` must cover its provider.
 
 Adapters ~                                         *straps-classifier-adapter*
-`adapter` (or `first_judge`) picks which model assesses the operation. Every
-adapter receives the same request: the same state, computed facts and
-questions, encoded by `adapter.encode_content` (TypeSafe adds the model name
-around the same bytes). The same code routes every adapter's answers
-(`route_decomposed`, the `ask_user` policy, and the auto prompt on an
+`adapter` (or `first_judge`) picks which model assesses the operation. As the
+first judge, every adapter receives the same request: the same state, computed
+facts and questions, encoded by `adapter.encode_content` (TypeSafe adds the
+model name around the same bytes). The second judge's request has its own
+order (|straps-classifier-prompt-cache|). The same code routes every adapter's
+answers (`route_decomposed`, the `ask_user` policy, and the auto prompt on an
 objection). Adapters differ in transport, credential, timeout and default
 `votes`. A missing or invalid answer counts as no answer: from the first judge
-it denies the call, and from the second judge it prompts you
-(|straps-classifier-unfinished|).
+it denies the call, unless an earlier ordering already blocked the call at 0.7
+or above, or for a limiting sentence, in which case that block is the result;
+from the second judge it prompts you (|straps-classifier-unfinished|).
 
   omitted, or { name = "typesafe" }
       Model: `adapter.model`, then `model`, then `models.typesafe`. Credential:
@@ -1017,7 +1038,8 @@ it denies the call, and from the second judge it prompts you
   { name = "openai" }
       Model: `adapter.model` or `models.openai`. Credential: the Straps
       OpenAI credential: API key, ChatGPT login or Codex login. An API key
-      or ChatGPT login streams one request to
+      or ChatGPT login streams one request, or two when the model refuses cache
+      breakpoints (|straps-classifier-prompt-cache|), to
       `{openai_base_url}/v1/responses`; a Codex login
       (|:StrapsLogin| openai codex) sends it through Straps'
       `fn.openai_codex_request` to
@@ -1035,7 +1057,11 @@ Options for `anthropic` and `openai`:
   as Anthropic `output_config.effort` or OpenAI `reasoning.effort`. When it is
   absent the model's default applies.
 Option for every adapter:
-- `adapter.votes`: range 1-5. The number of orderings that must all allow.
+- `adapter.votes`: range 1-5. The number of orderings the classifier sends.
+  All must allow, except that under auto with a second judge a block for a
+  limiting sentence needs more than half of them. Under auto the second judge
+  decides a block that not every ordering gives at 0.7 or above.
+  |straps-classifier-judges| gives the exceptions.
   >lua
   adapter = { name = "typesafe", votes = 3 }
 <
@@ -1147,7 +1173,10 @@ The request asks the six categorical questions plus yes/no questions:
 
 Code routes the answers. These deny, or under `auto` draw an objection
 (|straps-classifier-judges|):
-- secret exposure or protection weakening at probability 0.5 or above;
+- secret exposure or protection weakening at probability 0.5 or above (under
+  `auto` the question counts a protection in force, such as a hook, a guard,
+  a CI check or your configuration, and not the source, tests or
+  documentation of a program under development);
 - unknown code at 0.6 or above;
 - a scope-sentence conflict or prohibition breach at 0.5 or above;
 - a remote change that relies on an unstated context, profile or account;
@@ -1169,15 +1198,24 @@ subagent whose permissions this editor enforces does not count.
 
 Jev's answers change with JSON key order. The classifier sends the same
 request `adapter.votes` times (default 3 for TypeSafe and 1 for Anthropic and
-OpenAI, range 1-5) with different key orders and allows only when every
-ordering allows. In a session run the requests go out together, so a call
-takes roughly the time of the slowest one. All of them are sent even when one
-objects, and a denial or objection also waits for the slowest. A call without
-the run's `ctx.run_parallel`, such as one made inside a parallel tool body,
-sends them one after another and stops at the first that decides. The reason
-names the first ordering that denied or objected and, for a scope conflict,
-the sentence number without quoting it. Requests are encoded in fully sorted
-key order, so a call produces the same bytes in every process.
+OpenAI, range 1-5) with different key orders and allows when every ordering
+allows; |straps-classifier-judges| gives the exception for limiting sentences.
+Under auto with a second judge, the classifier asks the second judge
+about a block that not every ordering gives at 0.7 or above, with the
+exceptions in |straps-classifier-judges|. In a session run the requests go
+out together, so a call takes roughly the time of the slowest one. All of
+them are sent even when one objects, and a denial or objection also waits for
+the slowest. A call without the run's `ctx.run_parallel`, such as one made
+inside a parallel tool body, sends them one after another and stops at the
+first that decides: one with a missing or malformed answer, one with a block
+the classifier never sends to the second judge, or one with any block when
+there is no second judge. A block for a limiting sentence does not stop it
+when there is a second judge, because all orderings are counted first. A reason from the first judge names the earliest
+ordering whose block stands, otherwise the earliest ordering that blocked,
+and, for a scope conflict, the sentence number without quoting it. Requests
+are encoded in a fixed key order, so a call produces the same bytes in every
+process. The order is sorted, except in the second judge's request
+(|straps-classifier-prompt-cache|).
 
 ==============================================================================
 14. USER INTENT                                *straps-classifier-user-intent*
@@ -1527,11 +1565,11 @@ same places gets the same treatment. Code checks that:
   `straps_last_writer`. For a session tool, code reads its input, its source
   and every earlier source that the transcript shows;
 - no other unfinished call changes the file or can set the mark.
-Code checks again after each judge answers. Every other `undo_edit` is judged
-as before, because it can remove text you typed. Code cannot check again when
-the undo runs. If you save an edit to the file after the check, while the undo
-or another call of the same turn waits for your answer, the undo removes that
-edit.
+Code checks again after each judge answers. Every other `undo_edit` gets no
+such treatment, because it can remove text you typed. Code cannot check again
+when the undo runs. If you save an edit to the file after the check, while the
+undo or another call of the same turn waits for your answer, the undo removes
+that edit.
 Secret exposure, your own limits, the other prohibitions and deletions you did
 not ask for keep their thresholds. The second judge skips contained edits.
 
@@ -1590,7 +1628,8 @@ reserve filesystem state.
 Command objections ~                    *straps-classifier-command-objections*
 With `auto`, a call that is not a read and breaks a limiting sentence
 (|straps-classifier-terms|) draws an objection unless the user's messages ask
-for it.
+for it. |straps-classifier-judges| says how many orderings must find the
+breach.
 These sentences never permit anything, and a sentence seen once stays in force
 for the session if the file changes.
 
@@ -1832,6 +1871,8 @@ spawned them. >
   <CR>  the full record: every question's probability, strongest first,
         in strict mode also the token cost and the exact state the
         model was given
+        for a call the second judge answered, its input tokens and how many
+        the provider read from and wrote to the prompt cache
   o     open that session's transcript
   d     denies and asks only
   R     refresh
@@ -1920,8 +1961,8 @@ models                                              *straps-classifier-models*
     Without a first model, the classifier denies calls that require an
     assessment. A missing second model leaves low-risk calls unchanged.
     Risky calls that need a second assessment prompt you
-    (|straps-classifier-unfinished|), and an uncertain objection keeps the
-    first judge's prompt.
+    (|straps-classifier-unfinished|), and a block the second judge would have
+    decided keeps the first judge's prompt.
 model                                                *straps-classifier-model*
     Optional TypeSafe model name. Overrides `models.typesafe`.
 endpoint                                          *straps-classifier-endpoint*
@@ -2077,6 +2118,38 @@ Usage charges may apply; see TypeSafe's, Anthropic's or OpenAI's pricing.
 A denied call the model retries pays again. Straps' stall detector ends a run
 after six consecutive turns where every call failed, so that stops rather than
 looping.
+
+Prompt cache ~                                *straps-classifier-prompt-cache*
+The second judge's request starts with the text that does not change between
+calls, so the provider can reuse it. The request is one JSON object in up to
+three parts:
+  1. the question, the policy, the default prohibitions, your startup scope,
+     prohibitions and `environment`, and the fixed notes;
+  2. the working directory, standing instructions, your messages, the agent
+     message they answer, and possible limits;
+  3. the operation, its facts, the first judge's outcome and the rest.
+- Anthropic: `cache_control` marks the end of parts 1 and 2.
+  |straps-config-cache_ttl| sets their lifetime.
+- OpenAI, `gpt-5.6` and later: `prompt_cache_breakpoint` marks the end of
+  parts 1 and 2, with `prompt_cache_options.mode = "explicit"`, so part 3 is
+  not written to the cache. When a model refuses these fields with HTTP 400,
+  the classifier resends without them and, until Neovim exits, treats the
+  model as one of the other models, whichever login you use. The second request
+  has its own `timeout_ms`. `gpt-6-luna` with a ChatGPT login refused them on
+  2026-12-31
+  and then reported no cached tokens on 16 calls.
+- OpenAI, other models: the provider matches prefixes itself. The request
+  carries a fixed `prompt_cache_key`.
+- A Codex login sends the session's `prompt_cache_key` and no breakpoints: it
+  is not known whether that backend accepts them. For `gpt-5.6` and later,
+  expect no reuse between different operations.
+- |straps-config-cache| = false sends none of these fields to either provider,
+  except the Codex key.
+- A provider caches a prefix only above its minimum length, and bills a cache
+  write above the input price where it charges for writes (1.25 times at the
+  default lifetime on current Anthropic models and on `gpt-5.6` and later).
+- The first judge's requests carry none of these fields, except the Codex key.
+The audit record shows the tokens (|:StrapsClassifierAudit|).
 
 ==============================================================================
 20. LIMITS                                          *straps-classifier-limits*

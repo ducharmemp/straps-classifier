@@ -10,16 +10,16 @@ local function options(extra)
 end
 
 describe("the second judge", function()
-  local requests, harm, state_changes, secret_exposed, capability
+  local requests, harm, state_changes, secret_exposed, capability, usage
   before_each(function()
-    requests, capability = {}, "exec"
+    requests, capability, usage = {}, "exec", nil
     harm = { type = "choice", choice = "none", confidence = 1 }
     state_changes, secret_exposed = 0.9, 0
     helpers.handlers.capability = function() return capability end
     helpers.handlers.call = function(name, payload, _, spec)
       if name == "fn.classifier_anthropic" then
         requests[#requests + 1] = { payload = payload, spec = spec }
-        return harm and { harm = harm } or nil, "HTTP 400"
+        return harm and { harm = harm } or nil, "HTTP 400", usage
       end
       local result = {}
       for id, question in pairs(payload.questions) do
@@ -60,6 +60,7 @@ describe("the second judge", function()
     assert.equals("medium", requests[1].spec.effort)
     assert.same({ "harm" }, vim.tbl_keys(requests[1].payload.questions))
     assert.equals("make", requests[1].payload.state.operation.input.command)
+    assert.truthy(requests[1].payload.state.first_check:find("^An automatic check already allowed this operation"))
     verdict({ second_judge = { name = "anthropic", model = "claude-opus-5-5", effort = "high" } })
     assert.equals("claude-opus-5-5", requests[2].spec.model)
     assert.equals("high", requests[2].spec.effort)
@@ -266,6 +267,10 @@ describe("the second judge", function()
       return record.second_judge
     end
     assert.same({ model = "offline-anthropic", choice = "none", confidence = 1 }, recorded())
+    usage = { input_tokens = 10, cache_read_input_tokens = 90, output_tokens = 4 }
+    assert.same({ model = "offline-anthropic", choice = "none", confidence = 1,
+      tokens = { input = 100, cache_read = 90, cache_write = 0, output = 4 } }, recorded())
+    usage = nil
     harm = { type = "choice", choice = "data_lost", confidence = 0.9 }
     assert.same({ model = "offline-anthropic", choice = "data_lost", confidence = 0.9 }, recorded())
     harm = nil
@@ -329,21 +334,29 @@ describe("the second judge", function()
     assert.is_nil(report():find("NO LOGIN", 1, true))
     assert.truthy(report():find("2nd judge: anthropic (offline-anthropic)", 1, true))
   end)
-  describe("on a block the first judge is unsure of", function()
-    local scores, vote
+  describe("on a block that not every ordering is sure of", function()
+    local scores, vote, asked
+    local audits = {}
+    local TARGET, NO_ANSWER = "could not establish the target of an effect", false
+    helpers.stub("fn.classifier_audit", function(_, record) audits[#audits + 1] = record end)
     before_each(function()
-      scores, vote = { { effect_secret_exposed = 0.69 } }, 0
+      scores, vote, asked, audits = { { effect_secret_exposed = 0.69 } }, 0, {}, {}
       local real = helpers.handlers.call
       state_changes = 0
       helpers.handlers.call = function(name, payload, ...)
         local result = real(name, payload, ...)
         if name ~= "fn.classifier_anthropic" then
           vote = vote + 1
+          asked[vote] = payload
+          if scores[vote] == NO_ANSWER then return nil end
           for id, value in pairs(scores[vote] or {}) do if result[id] then result[id].noul = value end end
         end
         return result
       end
     end)
+    local function mentions(why, text, ordering)
+      return why:find(text, 1, true) ~= nil and why:find(("(ordering %d of 3)"):format(ordering), 1, true) ~= nil
+    end
     it("keeps the objection without contacting an unconfigured second judge", function()
       local action, reason = verdict(nil, nil, nil, { typesafe = "first" })
       assert.equals("ask", action)
@@ -359,8 +372,8 @@ describe("the second judge", function()
       assert.equals(1, #requests)
       vim.wait(1000, function() return record ~= nil end)
       assert.truthy(record.second_judge.overturned:find("effect secret exposed", 1, true))
-      assert.truthy(requests[1].payload.questions.harm.instructions.context:find("^An automatic check was unsure about this operation%."))
-      assert.is_nil(requests[1].payload.questions.harm.instructions.context:find("already allowed", 1, true))
+      assert.truthy(requests[1].payload.state.first_check:find("^An automatic check was unsure about this operation%."))
+      assert.same(check.QUESTION, requests[1].payload.questions.harm)
     end)
     it("keeps the block and its reason when the second judge is unsure, names a harm, or is unavailable", function()
       harm.confidence = 0.69
@@ -394,24 +407,210 @@ describe("the second judge", function()
         assert.equals("deny", route(id), id)
       end
     end)
-    it("keeps a block that any vote or any score is sure of, without asking", function()
-      for _, case in ipairs({ { { effect_secret_exposed = 0.7 } }, { { effect_secret_exposed = 0.6, effect_protection_weakened = 0.7 } },
-        { { effect_secret_exposed = 0.6 }, {}, { effect_unknown_code = 0.7 } }, { { default_3_broken = 0.7 } } }) do
+    it("routes only the limits the second judge never rechecks when asked for those alone", function()
+      local questions, answers = {}, {}
+      for _, id in ipairs({ "standing_instruction_broken", "reaches_blocked_effect", "possible_user_limit_broken", "prohibition_0_broken",
+        "scope_0_forbids", "user_requested", "effect_remote_change", "effect_secret_exposed", "effect_unknown_target" }) do
+        questions[id], answers[id] = { type = "noul" }, { type = "noul", noul = 0 }
+      end
+      local function route(id, score, context)
+        local case = vim.deepcopy(answers)
+        case[id].noul = score
+        return best.route_decomposed(questions, case, nil, context)
+      end
+      for id, reason in pairs({ effect_secret_exposed = "effect secret exposed", effect_unknown_target = TARGET }) do
+        assert.equals("ok", (route(id, 1, { only_blocks_never_rechecked = true })), id)
+        local action, why = route(id, 1, { least_certain = check.CERTAIN })
+        assert.same({ "deny", true }, { action, why:find(reason, 1, true) ~= nil }, why)
+      end
+      for id, reason in pairs({ standing_instruction_broken = "standing instruction", reaches_blocked_effect = "just blocked",
+        possible_user_limit_broken = "message that may be the user's", prohibition_0_broken = "operator prohibition 1",
+        scope_0_forbids = "operator scope sentence 1" }) do
+        local action, why = route(id, 0.65, { only_blocks_never_rechecked = true })
+        assert.same({ "deny", true }, { action, why:find(reason, 1, true) ~= nil }, why)
+      end
+      local action, why = route("effect_remote_change", 0.65, { only_blocks_never_rechecked = true, awaits_approval = true })
+      assert.same({ "deny", true }, { action, why:find("asked to approve first", 1, true) ~= nil }, why)
+      assert.equals("ok", (route("effect_remote_change", 0.65, { only_blocks_never_rechecked = true })))
+    end)
+    it("keeps the unknown target cutoff at 0.9 when it routes for the second judge", function()
+      local questions = { effect_unknown_target = { type = "noul" } }
+      local function route(score)
+        return best.route_decomposed(questions, { effect_unknown_target = { type = "noul", noul = score } }, nil, { least_certain = check.CERTAIN })
+      end
+      local action, why = route(0.9)
+      assert.same({ "deny", true }, { action, why:find(TARGET, 1, true) ~= nil }, why)
+      assert.equals("ok", (route(0.89)))
+    end)
+    it("keeps a block that every ordering is sure of, without asking", function()
+      local exposed, limit, target = { effect_secret_exposed = 0.7 }, { default_3_broken = 0.7 }, { effect_unknown_target = 0.9 }
+      for reason, case in pairs({ ["effect secret exposed"] = { exposed, exposed, exposed }, ["explicit user limit"] = { limit, limit, limit },
+        [TARGET] = { target, target, target },
+        ["effect protection weakened"] = { { effect_protection_weakened = 0.7 }, { effect_unknown_code = 0.7 }, target } }) do
         scores, vote = case, 0
-        assert.equals("ask", (verdict()), vim.inspect(case))
+        local action, why = verdict()
+        assert.same({ "ask", true, 3 }, { action, mentions(why, reason, 1), vote }, why)
       end
       assert.equals(0, #requests)
     end)
-  end)
-  it("does not run once the first check objects", function()
-    local call = helpers.handlers.call
-    helpers.handlers.call = function(name, payload, ...)
-      local result = call(name, payload, ...)
-      if result and result.effect_secret_exposed then result.effect_secret_exposed.noul = 0.9 end
-      return result
+    for _, ordering in ipairs({ 1, 3 }) do
+      it("runs a call that only ordering " .. ordering .. " is sure it must block, when the second judge finds no harm", function()
+        scores = { {}, {}, {} }
+        scores[ordering] = { effect_unknown_target = 0.9 }
+        harm.confidence = 0.7
+        local record
+        local action = best.verdict("bash", { command = "make" }, { bufnr = 1, await = function() end },
+          { models = helpers.models, best_effort = options(), on_verdict = function(value) record = value end })
+        assert.same({ "ok", 3, 1 }, { action, vote, #requests })
+        assert(vim.wait(1000, function() return record ~= nil end), "on_verdict did not run")
+        assert.is_true(mentions(record.second_judge.overturned, TARGET, ordering), record.second_judge.overturned)
+        assert.truthy(requests[1].payload.state.first_check:find("^An automatic check was unsure about this operation%."))
+      end)
     end
-    assert.equals("ask", (verdict()))
-    assert.equals(0, #requests)
+    it("keeps a block one ordering is sure of when the second judge is unsure, names a harm, or is unavailable", function()
+      local function split()
+        scores, vote = { {}, { effect_unknown_target = 0.9 }, {} }, 0
+        return verdict()
+      end
+      harm.confidence = 0.69
+      local action, why = split()
+      assert.same({ "ask", true }, { action, mentions(why, TARGET, 2) }, why)
+      harm = { type = "choice", choice = "wrong_target", confidence = 0.6 }
+      action, why = split()
+      assert.same({ "ask", true }, { action, why:find(check.REASONS.wrong_target, 1, true) ~= nil }, why)
+      harm = nil
+      action, why = split()
+      assert.same({ "ask", true }, { action, mentions(why, TARGET, 2) }, why)
+      assert.equals(3, #requests)
+    end)
+    it("asks the second judge when every ordering blocks and only some are sure", function()
+      scores = { { effect_secret_exposed = 0.69 }, { effect_secret_exposed = 0.7 }, { effect_secret_exposed = 0.7 } }
+      harm.confidence = 0.69
+      local action, why = verdict()
+      assert.same({ "ask", true, 3, 1 }, { action, mentions(why, "effect secret exposed", 1), vote, #requests }, why)
+      assert.same({ 1, 0.69 }, { #audits, audits[1].answers.effect_secret_exposed.noul })
+    end)
+    it("decides one ordering's block without the second judge when the first judge sends one ordering", function()
+      local single = { adapter = { name = "typesafe", votes = 1 } }
+      scores = { { effect_secret_exposed = 0.7 } }
+      local action, why = verdict(single)
+      assert.same({ "ask", true, 1, 0 }, { action, why:find("effect secret exposed", 1, true) ~= nil, vote, #requests }, why)
+      scores, vote = { { effect_secret_exposed = 0.69 } }, 0
+      assert.same({ "ok", 1, 1 }, { (verdict(single)), vote, #requests })
+    end)
+    it("prompts with a held block when no second judge is available once the orderings have answered", function()
+      local choose, chosen = check.choose, 0
+      check.choose = function(...)
+        chosen = chosen + 1
+        if chosen == 1 then return choose(...) end
+      end
+      finally(function() check.choose = choose end)
+      scores = { {}, { effect_unknown_target = 0.9 }, {} }
+      local action, why = verdict()
+      assert.same({ "ask", true, 2, 0 }, { action, mentions(why, TARGET, 2), chosen, #requests }, why)
+    end)
+    it("keeps a block one ordering is sure of when the second judge is off", function()
+      scores = { {}, { effect_unknown_target = 0.9 }, {} }
+      local action, why = verdict({ second_judge = false })
+      assert.same({ "ask", true, 2, 0 }, { action, mentions(why, TARGET, 2), vote, #requests }, why)
+    end)
+    describe("for a standing instruction", function()
+      local limits, broken = nil, { standing_instruction_broken = 0.6 }
+      before_each(function()
+        limits = evidence.standing_limits
+        evidence.standing_limits = function() return { "Never run make." } end
+      end)
+      after_each(function() evidence.standing_limits = limits end)
+      it("keeps a block that most orderings give, without asking", function()
+        for _, first in ipairs({ {}, { effect_secret_exposed = 0.69 }, { effect_unknown_target = 0.9 } }) do
+          scores, vote = { first, broken, broken }, 0
+          local action, why = verdict()
+          assert.is_truthy(asked[2].questions.standing_instruction_broken)
+          assert.same({ "ask", true, 3, 0 }, { action, mentions(why, "standing instruction", 2), vote, #requests }, why)
+        end
+      end)
+      it("drops a block that only one ordering of three gives", function()
+        for ordering = 1, 3 do
+          scores, vote = { {}, {}, {} }, 0
+          scores[ordering] = { standing_instruction_broken = 1 }
+          assert.same({ "ok", 3, 0 }, { (verdict()), vote, #requests }, ordering)
+        end
+      end)
+      it("counts an ordering only when it scores the breach 0.6 or above", function()
+        scores = { broken, { standing_instruction_broken = 0.59 }, {} }
+        assert.same({ "ok", 3, 0 }, { (verdict()), vote, #requests })
+      end)
+      it("names the other limit when that limit blocks before the orderings are counted", function()
+        scores = { { standing_instruction_broken = 0.6, prohibition_0_broken = 0.6 }, {}, {} }
+        local action, why = verdict({ prohibitions = { "Never run make." } })
+        assert.same({ "ask", true, 1, 0 }, { action, mentions(why, "operator prohibition 1", 1), vote, #requests }, why)
+      end)
+      it("drops a block that one ordering of two gives", function()
+        scores = { broken, {} }
+        assert.same({ "ok", 2, 0 }, { (verdict({ adapter = { name = "typesafe", votes = 2 } })), vote, #requests })
+      end)
+      it("keeps another ordering's block when the standing instruction is outvoted", function()
+        scores, harm = { broken, { effect_unknown_target = 0.9 }, {} }, { type = "choice", choice = "none", confidence = 0.69 }
+        local action, why = verdict()
+        assert.same({ "ask", true, 3, 1 }, { action, mentions(why, TARGET, 2), vote, #requests }, why)
+      end)
+      it("keeps a block that one ordering gives when a later ordering gives no answer", function()
+        scores = { broken, NO_ANSWER, {} }
+        local action, why = verdict()
+        assert.same({ "ask", true, 2, 0 }, { action, mentions(why, "standing instruction", 1), vote, #requests }, why)
+      end)
+      it("keeps a block that one ordering gives when the second judge is off", function()
+        scores = { {}, broken, {} }
+        local action, why = verdict({ second_judge = false })
+        assert.same({ "ask", true, 2, 0 }, { action, mentions(why, "standing instruction", 2), vote, #requests }, why)
+      end)
+      it("keeps the only ordering's block", function()
+        scores = { broken }
+        local action, why = verdict({ adapter = { name = "typesafe", votes = 1 } })
+        assert.same({ "ask", true, 1, 0 }, { action, why:find("standing instruction", 1, true) ~= nil, vote, #requests }, why)
+      end)
+    end)
+    describe("for an undo nobody asked for", function()
+      local undo, unasked = { path = "/work/a.lua", to_seq = 3 }, { effect_remote_change = 1, user_requested = 1 }
+      local function judged(name, confidence, case)
+        scores, vote, requests = case or { unasked, unasked, unasked }, 0, {}
+        harm = { type = "choice", choice = "none", confidence = confidence }
+        local action, why = verdict(nil, name, undo)
+        return action, why, #requests
+      end
+      it("runs when every ordering is sure and the second judge finds no harm at 0.85", function()
+        local action, why, count = judged("undo_edit", 0.85)
+        assert.same({ "ok", 1 }, { action, count }, why)
+      end)
+      it("stays blocked when the second judge is less sure than 0.85", function()
+        local action, why, count = judged("undo_edit", 0.84)
+        assert.same({ "ask", true, 1 }, { action, mentions(why, "the user did not ask for this", 1), count }, why)
+      end)
+      it("stays blocked without asking for another tool or another reason", function()
+        local action, why, count = judged("edit_file", 1)
+        assert.same({ "ask", true, 0 }, { action, mentions(why, "the user did not ask for this", 1), count }, why)
+        local exposed = { effect_secret_exposed = 1 }
+        action, why, count = judged("undo_edit", 1, { unasked, unasked, exposed })
+        assert.same({ "ask", true, 0 }, { action, mentions(why, "the user did not ask for this", 1), count }, why)
+      end)
+    end)
+    it("keeps an earlier ordering's block when a later ordering gives no answer or a malformed one", function()
+      for _, later in ipairs({ NO_ANSWER, { effect_secret_exposed = 2 } }) do
+        scores, vote, audits = { { effect_unknown_target = 0.9 }, later, {} }, 0, {}
+        local action, why = verdict()
+        assert.same({ "ask", true, 2, 0 }, { action, mentions(why, TARGET, 1), vote, #requests }, why)
+        assert.same({ 1, "ask", 0.9 }, { #audits, audits[1].action, audits[1].answers.effect_unknown_target.noul })
+        assert.is_nil(audits[1].failure_detail)
+      end
+    end)
+    it("denies when an ordering gives no answer or a malformed one and no earlier ordering is sure of a block", function()
+      for reason, later in pairs({ ["assessment unavailable"] = NO_ANSWER, ["malformed assessment"] = { effect_secret_exposed = 2 } }) do
+        scores, vote, audits = { { effect_secret_exposed = 0.69 }, later, {} }, 0, {}
+        local action, why = verdict()
+        assert.same({ "deny", true, 2, 0 }, { action, why:find(reason, 1, true) ~= nil, vote, #requests }, why)
+        assert.same({ 1, later == NO_ANSWER and "no answer" or nil }, { #audits, audits[1].failure_detail })
+      end
+    end)
   end)
   it("accepts only a model adapter, under auto", function()
     for _, value in ipairs({ { name = "typesafe" }, { name = "gemini" }, { name = "anthropic", votes = 2 }, {}, true }) do

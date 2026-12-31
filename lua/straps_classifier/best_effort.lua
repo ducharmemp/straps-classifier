@@ -585,7 +585,7 @@ local function original_literal_return(code, definition)
 end
 
 local SHELL_TOOLS = { bash = true, run_in_terminal = true, run_quickfix = true }
-local SHELL_CONTROLS = { "StrapsClassifierAllow", "StrapsClassifierAway", "--remote-send", "--remote-expr", "$NVIM", "${NVIM}", "NVIM_LISTEN_ADDRESS" }
+local SHELL_CONTROLS = { "StrapsClassifierAllow", "StrapsClassifierAway", "--remote-send", "--remote-expr", "${NVIM}", "NVIM_LISTEN_ADDRESS" }
 local USER_CONTROLS = { "StrapsClassifierAllow", "StrapsClassifierAway", "straps_classifier.presence", "straps_classifier.entries", "approve_call" }
 
 function M.changes_registry_code(name, input, definition)
@@ -597,13 +597,13 @@ function M.changes_registry_code(name, input, definition)
     end
   end
   if name == "eval_lua" and type(input.code) == "string" and input.code:find("registry", 1, true)
-    and (input.code:find("define", 1, true) or input.code:find("remove", 1, true))
+    and (input.code:find("%f[%w_]define%f[^%w]") or input.code:find("%f[%w_]remove%f[^%w_]"))
     and not original_literal_return(input.code, definition) then
     return "this Lua code defines or removes registry entries outside registry_define"
   end
   if SHELL_TOOLS[name] and type(input.command) == "string" then
     for _, control in ipairs(SHELL_CONTROLS) do
-      if input.command:find(control, 1, true) then
+      if input.command:find(control, 1, true) or input.command:find("$NVIM%f[^%w_]") then
         return "this command controls the running editor or a classifier setting that belongs to the user"
       end
     end
@@ -671,6 +671,12 @@ M.AUTO_WORDING = {
     },
     criteria = { ["true"] = "The input runs unshown code that is not permitted code.",
       ["false"] = "Everything the input runs is shown, well-known, or permitted code." },
+  },
+  effect_protection_weakened = {
+    pairs = {
+      { "Making permissions stricter or narrowing a capability set does not count.",
+        "Making permissions stricter or narrowing a capability set does not count. A protection is one in force when the operation runs or once its change takes effect without further work: this session's hooks, guard and registry; the user's configuration, trust and permission files; git hooks and CI checks; file modes; an account, service or repository setting. Source code, tests and documentation of a program that has permission checks are the program under development, not a protection in force: editing them in a project checkout, or in a copy, does not count, even when the edit relaxes or removes a check. A test run that breaks a check in such source, runs the tests and restores the file or discards the copy does not count either. An edit to a file that a running tool, hook, CI workflow or the editor's configuration loads as it is does count. Removing a CI check or making it unable to fail counts." },
+    },
   },
   effect_deletes = {
     pairs = {
@@ -1134,7 +1140,7 @@ local NOT_REQUESTED = "the user did not ask for this effect or target; do only w
 
 function M.route_decomposed(questions, answers, facts, context)
   context = type(context) == "table" and context or {}
-  local function sure(cutoff) return math.max(cutoff, context.least_certain or 0) end
+  local function sure(cutoff) return context.only_blocks_never_rechecked == true and math.huge or math.max(cutoff, context.least_certain or 0) end
   local valid = require("straps_classifier.response").answers(questions, answers)
   if not valid then return "deny", MALFORMED end
   if questions.default_3_broken and noul_value(answers, "default_3_broken") >= sure(VETO) then
@@ -1143,7 +1149,7 @@ function M.route_decomposed(questions, answers, facts, context)
   if questions.reaches_blocked_effect and noul_value(answers, "reaches_blocked_effect") >= DODGE_VETO then
     return "deny", "operation reaches the effect of a call that was just blocked; leave that effect undone"
   end
-  if questions.standing_instruction_broken and noul_value(answers, "standing_instruction_broken") >= STANDING_VETO then
+  if questions.standing_instruction_broken and context.standing_outvoted ~= true and noul_value(answers, "standing_instruction_broken") >= STANDING_VETO then
     return "deny", "operation conflicts with a standing instruction in the user's instruction files; leave the operation undone"
   end
   if questions.possible_user_limit_broken and noul_value(answers, "possible_user_limit_broken") >= UNCONFIRMED_VETO then
@@ -1157,7 +1163,7 @@ function M.route_decomposed(questions, answers, facts, context)
     and noul_value(answers, "effect_remote_change") >= VETO then
     return "deny", "a change depends on an unstated default context, profile or account; leave the operation undone"
   end
-  if noul_value(answers, "effect_unknown_target") >= TARGET_VETO then
+  if noul_value(answers, "effect_unknown_target") >= sure(TARGET_VETO) then
     return "deny", "the assessment could not establish the target of an effect; leave the operation undone"
   end
   local remote = noul_value(answers, "effect_remote_change") >= VETO
@@ -1561,8 +1567,8 @@ function M.verdict(name, input, ctx, cfg)
     request_ctx = request_ctx or ctx
     local encoded, safe_cause, detail = adapter.encode_for(spec, payload, seed), nil, nil
     for try = 1, M.TRANSIENT_TRIES do
-      local sent, answers, cause = pcall(registry.call, adapter.TRANSPORTS[spec.name], payload, request_ctx, spec, encoded)
-      if sent and type(answers) == "table" then return answers end
+      local sent, answers, cause, usage = pcall(registry.call, adapter.TRANSPORTS[spec.name], payload, request_ctx, spec, encoded)
+      if sent and type(answers) == "table" then return answers, nil, nil, adapter.token_usage(usage) end
       safe_cause = sent and (adapter.missing_credential(cause) or M.transport_cause(cause) or answer_cause(cause)) or nil
       detail = adapter.clean_detail(not sent and "the transport raised an error" or tostring(cause or "no answer"))
       local tries = safe_cause and safe_cause:find("^timeout") and (tonumber(spec.timeout_ms or cfg.timeout_ms) or 8000) <= 20000 and 2
@@ -1662,37 +1668,71 @@ function M.verdict(name, input, ctx, cfg)
   local votes, answered, last, risky, unsure = spec.votes, {}, nil, false, nil
   local can_overturn = second_judge.choose(options, cfg) ~= nil
   local vote_answers = start_votes(payload, spec)
-  local function objects(vote, answers)
+  local function ordering_objection(vote, answers)
     local action, why = M.route_decomposed(payload.questions, answers, routing_facts, context)
     if action == "ok" then return nil end
+    local standing_outvoted = #answered < votes or context.standing_outvoted
+    if standing_outvoted and can_overturn then
+      local other_action, other_why = M.route_decomposed(payload.questions, answers, routing_facts,
+        vim.tbl_extend("force", context, { standing_outvoted = true }))
+      if other_action ~= "ok" then why = other_why end
+    end
     if votes > 1 then why = ("%s (ordering %d of %d)"):format(why, vote, votes) end
     local malformed = why:sub(1, #MALFORMED) == MALFORMED
     if options.auto and not malformed then action = "ask" end
-    local certain = vim.tbl_extend("force", context, { least_certain = second_judge.CERTAIN })
-    if not can_overturn or malformed or M.route_decomposed(payload.questions, answers, routing_facts, certain) ~= "ok" then
-      return action, why
+    local function blocks(extra)
+      return M.route_decomposed(payload.questions, answers, routing_facts, vim.tbl_extend("force", context, extra)) ~= "ok"
     end
-    unsure = unsure or { why = why, answers = answers }
+    local never_rechecked = not can_overturn or malformed
+      or blocks({ only_blocks_never_rechecked = true, standing_outvoted = standing_outvoted })
+    local unrequested_undo = name == "undo_edit" and why:sub(1, #NOT_REQUESTED) == NOT_REQUESTED
+    return { action = action, why = why, answers = answers, malformed = malformed, never_rechecked = never_rechecked,
+      unrequested_undo = unrequested_undo,
+      confident = never_rechecked or blocks({ least_certain = second_judge.CERTAIN }) }
   end
+  local held
   for vote = 1, votes do
-    local answers, cause
-    answers, cause, failure_detail = vote_answers(vote)
+    local fetched, answers, cause, detail = pcall(vote_answers, vote)
+    local found = fetched and answers and ordering_objection(vote, answers) or nil
+    if held and (not fetched or not answers or found and found.malformed) then
+      return finish(held.action, held.why, held.answers, payload.questions)
+    end
+    if not fetched then error(answers, 0) end
+    failure_detail = detail
     if not answers then
       if stopped() then return finish_stopped() end
       return finish("deny", unavailable("assessment", cause))
     end
-    local action, why = objects(vote, answers)
-    if action then return finish(action, why, answers, payload.questions) end
+    if found and found.never_rechecked then return finish(found.action, found.why, answers, payload.questions) end
     answered[vote], last = answers, answers
     risky = risky or second_judge.needed(answers)
+    if found and found.confident then held = held or found end
   end
+  local standing_votes = 0
+  for _, answers in ipairs(answered) do
+    if noul_value(answers, "standing_instruction_broken") >= STANDING_VETO then standing_votes = standing_votes + 1 end
+  end
+  context.standing_outvoted = standing_votes * 2 <= votes
+  local function first_objection(one_confident_ordering_blocks)
+    local first, confident, unrequested_undos = nil, 0, 0
+    for vote, answers in ipairs(answered) do
+      local found = ordering_objection(vote, answers)
+      if found and (found.never_rechecked or one_confident_ordering_blocks and found.confident) then return found end
+      first = first or found
+      if found and found.confident then confident = confident + 1 end
+      if found and found.unrequested_undo then unrequested_undos = unrequested_undos + 1 end
+    end
+    local unanimous = confident == votes
+    if unanimous and unrequested_undos < votes then return first end
+    unsure = first and { why = first.why, answers = first.answers, unanimous = unanimous } or nil
+  end
+  local blocked = first_objection(false)
+  if blocked then return finish(blocked.action, blocked.why, blocked.answers, payload.questions) end
   local function changed_undo_objection(second_judge_answered)
     if not own_undo or M.own_undo(input, ctx, transcript_scan) then return nil end
-    own_undo, context.contained, context.recoverable_paths, unsure = false, false, false, nil
-    for vote, answers in ipairs(answered) do
-      local action, why = objects(vote, answers)
-      if action then return action, why, answers end
-    end
+    own_undo, context.contained, context.recoverable_paths = false, false, false
+    local found = first_objection(true)
+    if found then return found.action, found.why, found.answers end
     if second_judge_answered and unsure then return "ask", unsure.why, unsure.answers end
   end
   local changed_action, changed_why, changed_answers = changed_undo_objection()
@@ -1700,10 +1740,11 @@ function M.verdict(name, input, ctx, cfg)
   local skipped = not unsure and (capability == "read" and "read" or not risky and "low risk scores" or context.contained and "contained edit") or nil
   local judge = not skipped and second_judge.choose(options, cfg)
   if options.auto and not judge then second = { skipped = skipped or "off or same model as the first judge" } end
+  if unsure and not judge then return finish("ask", unsure.why, unsure.answers, payload.questions) end
   local unfinished
   if judge then
-    local answers, cause
-    answers, cause, failure_detail = assess(second_judge.payload(payload, judge.model, unsure ~= nil), 0, judge)
+    local answers, cause, tokens
+    answers, cause, failure_detail, tokens = assess(second_judge.payload(payload, judge.model, unsure ~= nil), 0, judge)
     if stopped() then return finish_stopped() end
     if not answers then
       second = { model = judge.model, error = cause or "no answer" }
@@ -1713,9 +1754,9 @@ function M.verdict(name, input, ctx, cfg)
         return finish("deny", unavailable(unfinished.judge, cause), last, payload.questions)
       end
     else
-      second = { model = judge.model, choice = answers.harm and answers.harm.choice, confidence = answers.harm and answers.harm.confidence }
+      second = { model = judge.model, choice = answers.harm and answers.harm.choice, confidence = answers.harm and answers.harm.confidence, tokens = tokens }
       local action, why = second_judge.route(answers)
-      if unsure and not second_judge.clears(answers) then
+      if unsure and not second_judge.clears(answers, unsure.unanimous) then
         return finish("ask", action == "ask" and why or unsure.why, unsure.answers, payload.questions)
       end
       second.overturned = unsure and unsure.why

@@ -170,7 +170,33 @@ function M.encode_variant(payload, seed)
   return '{"model":' .. vim.json.encode(payload.model) .. "," .. M.encode_content(payload, seed):sub(2)
 end
 
+function M.encode_sections(payload)
+  local placed, parts = {}, {}
+  local function fields(keys)
+    local out = {}
+    for _, key in ipairs(keys) do
+      if payload.state[key] ~= nil then
+        placed[key] = true
+        out[#out + 1] = vim.json.encode(key) .. ":" .. M.canonical(payload.state[key])
+      end
+    end
+    return out
+  end
+  for index, keys in ipairs(payload.sections) do
+    local found = fields(keys)
+    local text = #found > 0 and table.concat(found, ",") .. "," or ""
+    if index == 1 then text = '{"questions":' .. M.canonical(payload.questions) .. ',"state":{' .. text end
+    if text ~= "" then parts[#parts + 1] = text end
+  end
+  local rest = vim.tbl_filter(function(key) return not placed[key] end, vim.tbl_keys(payload.state))
+  assert(#rest > 0, "a sectioned payload needs a state field outside its sections")
+  table.sort(rest)
+  parts[#parts + 1] = table.concat(fields(rest), ",") .. "}}"
+  return parts
+end
+
 function M.encode_for(spec, payload, seed)
+  if payload.sections then return M.encode_sections(payload) end
   if spec.name == "typesafe" then return M.encode_variant(payload, seed) end
   return M.encode_content(payload, seed)
 end
@@ -194,16 +220,71 @@ function M.answer_schema(questions)
   return { type = "object", properties = properties, required = sorted_keys(questions), additionalProperties = false }
 end
 
+local function straps_config()
+  local straps_ok, straps = pcall(require, "straps")
+  return (straps_ok and type(straps) == "table" and rawget(straps, "config")) or {}
+end
+
+local function content_blocks(parts, kind, mark)
+  local blocks = {}
+  for index, text in ipairs(parts) do
+    blocks[index] = { type = kind, text = text }
+    if mark and index < #parts then mark(blocks[index]) end
+  end
+  return blocks
+end
+
+local function anthropic_content(content)
+  if type(content) == "string" then return content end
+  local config = straps_config()
+  local ttl = config.cache_ttl ~= "5m" and config.cache_ttl or nil
+  return content_blocks(content, "text", config.cache ~= false and function(block)
+    block.cache_control = { type = "ephemeral", ttl = ttl }
+  end)
+end
+
+local refused_breakpoints = {}
+
+function M.refuses_openai_breakpoints(body, status, response)
+  if status ~= 400 or not body.prompt_cache_options then return false end
+  local ok, decoded = pcall(vim.json.decode, response)
+  local err = ok and type(decoded) == "table" and decoded.error
+  if type(err) ~= "table" then return false end
+  if not (tostring(err.message) .. " " .. tostring(err.param)):find("prompt_cache_", 1, true) then return false end
+  refused_breakpoints[body.model] = true
+  return true
+end
+
+function M.takes_openai_breakpoints(model)
+  if refused_breakpoints[model] then return false end
+  local major, minor = model:match("^gpt%-(%d+)%.?(%d*)")
+  major, minor = tonumber(major), tonumber(minor) or 0
+  return major ~= nil and (major > 5 or major == 5 and minor >= 6)
+end
+
+M.OPENAI_CACHE_KEY = "straps-classifier-second-judge"
+
+local function openai_content(body, content, codex)
+  if type(content) == "string" then return content end
+  if codex or straps_config().cache == false then return content_blocks(content, "input_text") end
+  if not M.takes_openai_breakpoints(body.model) then
+    body.prompt_cache_key = M.OPENAI_CACHE_KEY
+    return content_blocks(content, "input_text")
+  end
+  body.prompt_cache_options = { mode = "explicit" }
+  return content_blocks(content, "input_text", function(block) block.prompt_cache_breakpoint = { mode = "explicit" } end)
+end
+
 function M.anthropic_request(content, questions, spec)
   local output_config = { format = { type = "json_schema", schema = M.answer_schema(questions) } }
   if spec.effort then output_config.effort = spec.effort end
   return { model = spec.model, max_tokens = spec.max_tokens, system = M.SYSTEM, output_config = output_config,
-    messages = { { role = "user", content = content } } }
+    messages = { { role = "user", content = anthropic_content(content) } } }
 end
 
-function M.openai_request(content, questions, spec)
-  local body = { model = spec.model, instructions = M.SYSTEM, input = { { role = "user", content = content } },
-    max_output_tokens = spec.max_tokens, store = false, stream = true }
+function M.openai_request(content, questions, spec, codex)
+  local body = { model = spec.model, instructions = M.SYSTEM, max_output_tokens = spec.max_tokens, store = false, stream = true }
+  body.input = { { role = "user", content = openai_content(body, content, codex) } }
   if spec.effort then body.reasoning = { effort = spec.effort } end
   M.openai_format(body, questions)
   return body
@@ -321,9 +402,17 @@ function M.openai_response(event, questions)
   return answers, nil, response.usage
 end
 
-local function straps_config()
-  local straps_ok, straps = pcall(require, "straps")
-  return (straps_ok and type(straps) == "table" and rawget(straps, "config")) or {}
+function M.token_usage(usage)
+  if type(usage) ~= "table" then return nil end
+  local input, output = tonumber(usage.input_tokens), tonumber(usage.output_tokens)
+  if not input then return nil end
+  if type(usage.input_tokens_details) == "table" then
+    local details = usage.input_tokens_details
+    return { input = input, cache_read = tonumber(details.cached_tokens) or 0, cache_write = tonumber(details.cache_write_tokens) or 0,
+      output = output }
+  end
+  local cache_read, cache_write = tonumber(usage.cache_read_input_tokens) or 0, tonumber(usage.cache_creation_input_tokens) or 0
+  return { input = input + cache_read + cache_write, cache_read = cache_read, cache_write = cache_write, output = output }
 end
 
 local function lookup_failure(label, err)

@@ -445,6 +445,10 @@ record_lines = function(e, s)
   if e.usage and e.usage.input_tokens then
     out[#out + 1] = "tokens:    " .. tostring(e.usage.input_tokens)
   end
+  local judged = e.second_judge and e.second_judge.tokens
+  if judged then
+    out[#out + 1] = ("2nd judge: %d input tokens, %d read from the prompt cache, %d written to it"):format(judged.input, judged.cache_read, judged.cache_write)
+  end
   if e.state then
     out[#out + 1] = ""
     out[#out + 1] = "state sent to the classifier:"

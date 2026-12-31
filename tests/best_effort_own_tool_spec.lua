@@ -372,6 +372,24 @@ describe("registry and startup code checks", function()
     assert.is_nil(best.changes_registry_code("eval_lua", { code = "vim.keymap.del('n', 'x'); return define" }))
     assert.is_nil(best.changes_registry_code("bash", { code = "registry.define()" }))
   end)
+  it("matches define, its define_ variants and remove in eval_lua code but not longer words", function()
+    local reason = "this Lua code defines or removes registry entries outside registry_define"
+    for _, code in ipairs({ "registry.define(x)", "registry.define_default(x)", "registry.define_agent(x)", "registry['define_' .. 'agent'](x)", "registry.remove(x)", "registry['define'](x)" }) do
+      assert.equals(reason, best.changes_registry_code("eval_lua", { code = code }), code)
+    end
+    for _, code in ipairs({ "return text:find('registry_define')", "registry.get(x) -- redefines", "registry.get(x); removed = 1", "registry.get(undefined)" }) do
+      assert.is_nil(best.changes_registry_code("eval_lua", { code = code }), code)
+    end
+  end)
+  it("asks for a shell command that names the $NVIM variable and not for a longer variable name", function()
+    local reason = "this command controls the running editor or a classifier setting that belongs to the user"
+    for _, command in ipairs({ "nvim --server $NVIM", "nvim --server \"$NVIM\" --remote x", "nvim --server ${NVIM}", "echo $NVIM/x" }) do
+      assert.equals(reason, best.changes_registry_code("bash", { command = command }), command)
+    end
+    for _, command in ipairs({ "echo $NVIM_PROG", "ls $NVIMRUNTIME" }) do
+      assert.is_nil(best.changes_registry_code("bash", { command = command }), command)
+    end
+  end)
   it("asks for a change to .straps.lua or the global straps corpus and not for a read", function()
     local reason = "this changes straps startup code (.straps.lua or the global straps corpus), which defines entries in later sessions"
     assert.equals(reason, best.changes_registry_code("write_file", { path = cfgdir .. "/straps/init.lua" }))

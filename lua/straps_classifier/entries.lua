@@ -314,8 +314,8 @@ end
     name = "fn.classifier_anthropic",
     kind = "fn",
     doc = "POST one best-effort assessment to the Anthropic Messages API with the straps"
-      .. " Anthropic provider credentials. (payload, ctx, spec, encoded) -> answers | nil, err."
-      .. " encoded is the ordered state and questions JSON; absent, it is built at seed 0."
+      .. " Anthropic provider credentials. (payload, ctx, spec, encoded) -> answers, nil, usage | nil, err."
+      .. " encoded is the ordered state and questions JSON, or a list of its consecutive parts, which are cached up to the last; absent, it is built at seed 0."
       .. " One attempt; a response that did not finish or carries no valid answers is unavailable.",
     source = [==[
 return function(payload, ctx, spec, encoded)
@@ -328,8 +328,8 @@ return function(payload, ctx, spec, encoded)
   local timeout_ms = tonumber(spec.timeout_ms) or 60000
   local base_url, headers = adapter.anthropic_credentials()
   if not base_url then return nil, headers end
-  local content = type(encoded) == "string" and encoded or adapter.encode_content(payload, 0)
-  local ok_body, body = pcall(vim.json.encode, adapter.anthropic_request(content, payload.questions, spec))
+  local content = encoded or adapter.encode_content(payload, 0)
+  local ok_body, body = pcall(adapter.canonical, adapter.anthropic_request(content, payload.questions, spec))
   if not ok_body then return nil, "could not encode the request" end
   local argv = { "curl", "-sS", "-X", "POST", base_url .. "/v1/messages" }
   vim.list_extend(argv, headers)
@@ -369,10 +369,11 @@ end
     kind = "fn",
     doc = "POST one best-effort assessment to the OpenAI Responses API with the straps"
       .. " OpenAI provider credentials: an API key or ChatGPT login at {openai_base_url}/v1/responses,"
-      .. " or a Codex login through fn.openai_codex_request. (payload, ctx, spec, encoded) -> answers | nil, err."
-      .. " One attempt; a response that did not complete or carries no valid answers is unavailable.",
+      .. " or a Codex login through fn.openai_codex_request. (payload, ctx, spec, encoded) -> answers, nil, usage | nil, err."
+      .. " encoded is as in fn.classifier_anthropic."
+      .. " One attempt, and a second without cache breakpoints when the model refuses them; a response that did not complete or carries no valid answers is unavailable.",
     source = [==[
-return function(payload, ctx, spec, encoded)
+local function send(payload, ctx, spec, encoded)
   if not (ctx and ctx.await) then
     return nil, "no ctx to await on"
   end
@@ -382,8 +383,8 @@ return function(payload, ctx, spec, encoded)
   local timeout_ms = tonumber(spec.timeout_ms) or 60000
   local cred, err = adapter.openai_credentials(ctx)
   if not cred then return nil, err end
-  local content = type(encoded) == "string" and encoded or adapter.encode_content(payload, 0)
-  local body = adapter.openai_request(content, payload.questions, spec)
+  local content = encoded or adapter.encode_content(payload, 0)
+  local body = adapter.openai_request(content, payload.questions, spec, cred.source == "codex")
   local url, extra = cred.base_url .. "/v1/responses", {}
   if cred.source == "codex" then
     local ok_codex, codex_url, codex_headers = pcall(require("straps.registry").call, "fn.openai_codex_request", body,
@@ -392,7 +393,7 @@ return function(payload, ctx, spec, encoded)
     url, extra = codex_url, codex_headers or {}
     adapter.openai_format(body, payload.questions)
   end
-  local ok_body, json = pcall(vim.json.encode, body)
+  local ok_body, json = pcall(adapter.canonical, body)
   if not ok_body then return nil, "could not encode the request" end
   local argv = { "curl", "-sS", "-N", "-X", "POST", url }
   vim.list_extend(argv, cred.headers)
@@ -419,9 +420,11 @@ return function(payload, ctx, spec, encoded)
   local status = out:match("\n(%d%d%d)%s*$")
   local text = status and out:sub(1, #out - #status - 1) or out
   status = tonumber(status) or 0
+  if adapter.refuses_openai_breakpoints(body, status, text) then return send(payload, ctx, spec, encoded) end
   if status < 200 or status >= 300 then return nil, adapter.http_error(status, text) end
   return adapter.openai_response(adapter.openai_final_event(text), payload.questions)
 end
+return send
 ]==],
   }, { scope = "global" })
 

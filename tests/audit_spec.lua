@@ -555,3 +555,17 @@ it("the record view shows the provider's error text", function()
   audit._open_record()
   assert(vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "detail:    HTTP 400: bad schema"))
 end)
+
+it("the record view shows how many of the second judge's tokens came from the prompt cache", function()
+  audit.clear()
+  local b = fresh_session()
+  audit.record(b, { tool = "x", action = "ok", reason = "permits", second_judge = { model = "m", choice = "none", confidence = 1,
+    tokens = { input = 2100, cache_read = 1800, cache_write = 200, output = 30 } } })
+  local abuf = audit.open()
+  audit.render(abuf)
+  vim.api.nvim_set_current_win(vim.fn.bufwinid(abuf))
+  vim.api.nvim_win_set_cursor(0, { (row_of(vim.api.nvim_buf_get_lines(abuf, 0, -1, false), "permits")), 0 })
+  audit._open_record()
+  assert(vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false),
+    "2nd judge: 2100 input tokens, 1800 read from the prompt cache, 200 written to it"))
+end)

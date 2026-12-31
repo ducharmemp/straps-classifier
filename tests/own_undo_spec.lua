@@ -332,15 +332,15 @@ describe("an undo of the session's own last edit", function()
   end)
 
   describe("in a verdict", function()
-    local during, during_second, judged, scores
+    local during, during_second, judged, scores, confidence
     before_each(function()
-      during, during_second, judged = nil, nil, 0
+      during, during_second, judged, confidence = nil, nil, 0, 1
       scores = { effect_changes_state = 0.9, effect_deletes = 0.9, deletes_unrequested = 0.9 }
       helpers.handlers.call = function(name, payload)
         if name == "fn.classifier_anthropic" then
           judged = judged + 1
           if during_second then during_second() end
-          return { harm = { type = "choice", choice = "none", confidence = 1 } }
+          return { harm = { type = "choice", choice = "none", confidence = confidence } }
         end
         if during then during() during = nil end
         local out = {}
@@ -361,11 +361,15 @@ describe("an undo of the session's own last edit", function()
       return best.verdict("undo_edit", input or { path = file }, ctx, { models = helpers.models,
         best_effort = { enabled = true, acknowledge_risk = true, disclosure_approved = true, auto = true } })
     end
-    it("passes a likely delete without the second judge when it qualifies, and asks when it does not", function()
+    it("passes a likely delete without the second judge when it qualifies, and leaves it to the second judge when it does not", function()
       edit("one", "two")
       assert.equals("ok", (verdict()))
       assert.equals(0, judged)
+      assert.equals("ok", (verdict({ path = file, to_seq = 0 })))
+      assert.equals(1, judged)
+      confidence = 0.84
       assert.equals("ask", (verdict({ path = file, to_seq = 0 })))
+      assert.equals(2, judged)
     end)
     it("routes the same answers again when the user edits the file meanwhile", function()
       edit("one", "two")
